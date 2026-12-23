@@ -1,0 +1,9 @@
+# Secrets. Only the example, which has no values, is committed.
+.env
+.env.*
+!.env.example
+
+# Private notes
+/temp/
+
+node_modules/
