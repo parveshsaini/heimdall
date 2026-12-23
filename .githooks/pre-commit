@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuses a commit that contains something that looks like a key.
+# It reads the staged lines, not the files, because the staged version is what gets committed.
+git diff --cached -U0 --no-color --no-ext-diff | sed -n 's/^+//p' | pnpm exec secretlint --stdinFileName=staged.txt
