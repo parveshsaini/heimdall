@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    // Node runs these files directly by removing the types. So tsc only checks,
+    // and TypeScript features that need converting, such as enums, are not allowed.
+    "noEmit": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "module": "nodenext",
+    "target": "esnext",
+    "types": ["node"],
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["apps", "packages", "tests"]
+}
