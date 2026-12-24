@@ -1,4 +1,4 @@
-# Heimdall
+# Tomato
 
 An OpenAI-compatible LLM gateway for the 40 product teams at Tomato, and a refund agent that runs on it. It routes requests between LLM providers, falls back when one fails, and handles caching, guardrails, budgets, prompt versions, evals and tracing.
 
@@ -28,7 +28,7 @@ docs/       public documentation, including the decision log
 deploy/     production setup
 ```
 
-- Packages are named `@heimdall/<folder>`.
+- Packages are named `@tomato/<folder>`.
 - An app never imports from another app. Shared code goes in `packages/`.
 - `refund-agent` imports nothing from `packages/`. It is a customer of the gateway, so it knows only a URL and an API key.
 
@@ -37,7 +37,7 @@ deploy/     production setup
 External tests depend on these exact shapes. Don't change them.
 
 - `POST /v1/chat/completions`: OpenAI-compatible, with `stream: true` and tools. The key goes in `Authorization: Bearer`.
-- Header `X-Tomato-Chaos: fail-provider=<name>`: treat that provider as failing for this request. The header keeps the company's name.
+- Header `X-Tomato-Chaos: fail-provider=<name>`: treat that provider as failing for this request.
 - `POST /api/eval/team` with optional `rpm`, `budget_inr` and `blocked_topics`: returns `{"api_key"}`.
 - `GET /api/eval/providers`: returns `{"providers": [...]}`, the names the chaos header accepts.
 - An unknown model name, such as `auto`, is routed by the team's policy. It is never a 404.

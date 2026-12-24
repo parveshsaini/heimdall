@@ -1,4 +1,4 @@
-import type { Database } from "@heimdall/db";
+import type { Database } from "@tomato/db";
 import fastify, { type FastifyError } from "fastify";
 import { evalHooks } from "./eval-hooks.ts";
 

@@ -1,4 +1,4 @@
-# Heimdall
+# Tomato
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
@@ -47,8 +47,8 @@ Add area names to run only those, such as `pnpm contract <url> routing limits`. 
 It creates teams and API keys. For now it has only the two endpoints that let an outside test set itself up. Copy `.env.example` to `.env` first, then:
 
 ```sh
-pnpm --filter @heimdall/db migrate
-pnpm --filter @heimdall/control-plane start
+pnpm --filter @tomato/db migrate
+pnpm --filter @tomato/control-plane start
 ```
 
 It listens on port 4001, unless `PORT` says otherwise.
@@ -62,14 +62,14 @@ Every setting is optional. Without one there is no limit, while `0` allows nothi
 
 These two need no login, so they return a 404 unless `EVAL_HOOKS_ENABLED` is `true`.
 
-**To change a table,** edit [schema.ts](packages/db/src/schema.ts), then run `pnpm --filter @heimdall/db generate` and commit the migration it writes.
+**To change a table,** edit [schema.ts](packages/db/src/schema.ts), then run `pnpm --filter @tomato/db generate` and commit the migration it writes.
 
 ## Run the fake LLM
 
 It speaks OpenAI's format, costs nothing, and repeats what it was sent. A marker in the message makes it fail, such as `[mock 500]`, `[mock hang]` or `[mock drop-midway]`. [outcome.ts](apps/mock-provider/src/outcome.ts) lists them all.
 
 ```sh
-MOCK_API_KEY=any-value pnpm --filter @heimdall/mock-provider start
+MOCK_API_KEY=any-value pnpm --filter @tomato/mock-provider start
 ```
 
 It listens on port 4010, unless `PORT` says otherwise.

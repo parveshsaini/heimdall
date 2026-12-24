@@ -1,5 +1,5 @@
 {
-  "name": "@heimdall/shared",
+  "name": "@tomato/shared",
   "private": true,
   "type": "module",
   "exports": {

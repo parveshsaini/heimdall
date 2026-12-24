@@ -29,10 +29,10 @@ importers:
 
   apps/control-plane:
     dependencies:
-      '@heimdall/db':
+      '@tomato/db':
         specifier: workspace:*
         version: link:../../packages/db
-      '@heimdall/shared':
+      '@tomato/shared':
         specifier: workspace:*
         version: link:../../packages/shared
       fastify:

@@ -9,7 +9,7 @@ const keys = [
   ["Claude", `sk-ant-api03-${x(93)}AA`],
   ["Gemini", `AQ.${x(50)}`],
   ["older Gemini", `AIza${x(35)}`],
-  ["Heimdall", `heimdall_${x(43)}`],
+  ["Tomato", `tomato_${x(43)}`],
   ["DigitalOcean", `dop_v1_${"0".repeat(64)}`],
   [
     "SSH",

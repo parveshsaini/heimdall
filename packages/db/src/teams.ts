@@ -9,7 +9,7 @@ export async function createTeam(
   db: Database,
   { requestsPerMinute, ...team }: NewTeam,
 ): Promise<string> {
-  const key = `heimdall_${randomBytes(32).toString("base64url")}`;
+  const key = `tomato_${randomBytes(32).toString("base64url")}`;
 
   await db.transaction(async (tx) => {
     const [created] = await tx.insert(teams).values(team).returning({ id: teams.id });

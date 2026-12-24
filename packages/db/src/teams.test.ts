@@ -20,7 +20,7 @@ test("stores a hash of the key, and never the key", async () => {
     ...(await database.db.select().from(apiKeys)),
   ];
   expect(JSON.stringify(stored)).toContain(hashKey(key));
-  expect(JSON.stringify(stored)).not.toContain(key.replace("heimdall_", ""));
+  expect(JSON.stringify(stored)).not.toContain(key.replace("tomato_", ""));
 });
 
 test("leaves no team behind when its key can't be saved", async () => {

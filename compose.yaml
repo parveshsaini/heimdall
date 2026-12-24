@@ -1,12 +1,12 @@
 # The database for development and tests.
-name: heimdall
+name: tomato
 
 services:
   postgres:
     # Includes pgvector. Sorting rules come from the operating system, so that is pinned too.
     image: pgvector/pgvector:1.0.0-pg17-trixie
     environment:
-      POSTGRES_DB: heimdall
+      POSTGRES_DB: tomato
       # No password, so there is none to commit. Only this computer can reach the port.
       POSTGRES_HOST_AUTH_METHOD: trust
     ports: ["127.0.0.1:5440:5432"]

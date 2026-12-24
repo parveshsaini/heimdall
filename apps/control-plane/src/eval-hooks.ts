@@ -1,5 +1,5 @@
-import { createTeam, type Database } from "@heimdall/db";
-import { providers } from "@heimdall/shared/providers";
+import { createTeam, type Database } from "@tomato/db";
+import { providers } from "@tomato/shared/providers";
 import type { FastifyPluginCallback } from "fastify";
 import { prettifyError, z } from "zod";
 

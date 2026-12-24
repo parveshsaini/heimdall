@@ -1,5 +1,5 @@
-import { connect } from "@heimdall/db";
-import { createTestDatabase } from "@heimdall/db/testing";
+import { connect } from "@tomato/db";
+import { createTestDatabase } from "@tomato/db/testing";
 import type { InjectOptions } from "fastify";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { createControlPlane } from "./server.ts";
@@ -49,7 +49,7 @@ test.each<[string, InjectOptions]>([
   const response = await createTeam(request);
 
   expect(response.statusCode).toBe(200);
-  expect(response.json()).toEqual({ api_key: expect.stringMatching(/^heimdall_[\w-]{43}$/) });
+  expect(response.json()).toEqual({ api_key: expect.stringMatching(/^tomato_[\w-]{43}$/) });
   expect(await newestTeam()).toEqual(noLimits);
 });
 

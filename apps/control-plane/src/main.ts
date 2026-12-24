@@ -1,4 +1,4 @@
-import { connect } from "@heimdall/db";
+import { connect } from "@tomato/db";
 import { prettifyError, z } from "zod";
 import { createControlPlane } from "./server.ts";
 
