@@ -1,5 +1,5 @@
 {
-  "name": "@heimdall/mock-provider",
+  "name": "@tomato/mock-provider",
   "private": true,
   "type": "module",
   "scripts": {

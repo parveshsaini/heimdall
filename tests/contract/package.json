@@ -1,5 +1,5 @@
 {
-  "name": "@heimdall/contract-tests",
+  "name": "@tomato/contract-tests",
   "private": true,
   "type": "module",
   "devDependencies": {

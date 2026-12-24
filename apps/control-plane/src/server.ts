@@ -1,0 +1,24 @@
+import type { Database } from "@tomato/db";
+import fastify, { type FastifyError } from "fastify";
+import { evalHooks } from "./eval-hooks.ts";
+
+type Options = {
+  db: Database;
+  /** Lets anyone create test teams, without logging in. */
+  evalHooksEnabled: boolean;
+  logger?: boolean;
+};
+
+export function createControlPlane({ db, evalHooksEnabled, logger = false }: Options) {
+  const app = fastify({ logger });
+
+  app.setErrorHandler((error: FastifyError, request, reply) => {
+    if (error.statusCode && error.statusCode < 500) return reply.send(error);
+    // Not the caller's mistake. The message can hold a whole SQL query, so only our log gets it.
+    request.log.error(error);
+    return reply.status(500).send(new Error("Something went wrong on our side"));
+  });
+
+  if (evalHooksEnabled) app.register(evalHooks, { db });
+  return app;
+}
