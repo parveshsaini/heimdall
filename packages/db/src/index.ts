@@ -1,2 +1,2 @@
-export { connect, type Database } from "./database.ts";
-export { createTeam } from "./teams.ts";
+export { connect, type Database, migrate } from "./database.ts";
+export { createTeam, findTeam } from "./teams.ts";

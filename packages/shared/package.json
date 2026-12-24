@@ -4,5 +4,8 @@
   "type": "module",
   "exports": {
     "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "fastify": "^5.12.10"
   }
 }

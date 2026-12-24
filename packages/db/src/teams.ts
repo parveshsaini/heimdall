@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
 import type { Database } from "./database.ts";
 import { apiKeys, teams } from "./schema.ts";
 
@@ -19,6 +20,15 @@ export async function createTeam(
       .values({ teamId: created.id, keyHash: hashKey(key), requestsPerMinute });
   });
   return key;
+}
+
+/** Finds the team that a key belongs to. */
+export async function findTeam(db: Database, key: string) {
+  const [team] = await db
+    .select({ id: apiKeys.teamId })
+    .from(apiKeys)
+    .where(eq(apiKeys.keyHash, hashKey(key)));
+  return team;
 }
 
 /**
