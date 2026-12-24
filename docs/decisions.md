@@ -34,3 +34,10 @@ One line for each choice someone might question. Newest last.
 | The key GitHub deploys with can only release commits on `main` | A normal login to the server | If it is stolen, the thief can choose between versions we merged, and nothing else |
 | If the contract tests fail on the live site, the version before comes back | A warning | The site is broken for minutes, not until someone looks |
 | During a release, new requests wait while open streams finish, for up to a minute | Cutting the streams, or refusing requests | Callers see a delay instead of an error. A second gateway will remove the delay |
+| Gemini through its OpenAI-style address | Google's own format | One format for both providers. The differences fit in a few lines, all in `provider.ts` |
+| Gemini 3.5 Flash-Lite | The cheaper 2.5 Flash-Lite | After a tool's result, the cheaper one often says nothing: 45 of 60 times when asked "Where is my order?". This one always answered, in 170 tries |
+| Tests replay what the providers really sent | Replies written by hand from their documentation | Both do things their documentation doesn't mention. Replaying is free and gives the same result every time |
+| Models never think before they answer | Their default, or the caller's choice | Hidden thinking can use up a short token limit and leave no answer. GPT-6 Luna also refuses tools while it thinks |
+| `seed` and the two penalties are dropped | Passing them on | They are only hints, and no provider takes all three. GPT-6 Luna answers a penalty with a 500 |
+| Tool calls go to Gemini with Google's placeholder signature | Giving callers the real one to send back | Most clients would lose it, and a conversation may have started with another provider |
+| The fake LLM is used only when its address is set | Using it whenever a key is missing | A lost key must stop the gateway, not put made-up answers on the live site |

@@ -10,9 +10,9 @@ The platform is being built in small pull requests. Look in `apps/` and `package
 |---|---|
 | `pnpm install` | Install everything, including the pinned Node version, and turn on the Git hook |
 | `docker compose up --detach --wait` | Start Postgres, which the tests need |
-| `pnpm dev` | Run every service on http://localhost:3000, with the fake LLM |
+| `pnpm dev` | Run every service on http://localhost:3000, with the fake LLM. `pnpm dev real` uses the real ones and costs money |
 | `pnpm check` | Lint, types, secret scan and tests. CI runs the same command |
-| `pnpm contract <url>` | Test any deployment from outside and print a score per area. `local` instead of a URL tests this repo |
+| `pnpm contract <url>` | Test any deployment from outside and print a score per area. `local` instead of a URL tests this repo, and `real` does so with paid models |
 | `pnpm fix` | Correct formatting |
 | `pnpm vitest run <path>` | Run one test file |
 
