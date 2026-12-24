@@ -1,7 +1,8 @@
-import { connect } from "@tomato/db";
+import { randomUUID } from "node:crypto";
+import { connect, findTeam, saveTraces } from "@tomato/db";
 import { createTestDatabase } from "@tomato/db/testing";
 import type { InjectOptions } from "fastify";
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { createControlPlane } from "./server.ts";
 
 const noLimits = { rpm: null, budget: null, topics: [], isTest: true };
@@ -166,3 +167,59 @@ test("carries on after Postgres drops every connection", async () => {
 function form(payload: string): InjectOptions {
   return { headers: { "content-type": "application/x-www-form-urlencoded" }, payload };
 }
+
+describe("a trace", () => {
+  const id = randomUUID();
+  let key: string;
+
+  beforeAll(async () => {
+    key = (await createTeam({})).json().api_key;
+    const team = await findTeam(database.db, key);
+    await saveTraces(database.db, [
+      { id, teamId: team?.id, startedAt: new Date(0), status: 499, durationMs: 5, stream: true },
+    ]);
+  });
+
+  const lookUp = (id: string, authorization = `Bearer ${key}`) =>
+    app.inject({ url: `/api/traces/${id}`, headers: { authorization } });
+
+  test.each(["", "chatcmpl-"])(
+    "shows null for what isn't known, with the ID %j...",
+    async (start) => {
+      const response = await lookUp(start + id);
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        id,
+        started_at: "1970-01-01T00:00:00.000Z",
+        requested_model: null,
+        provider: null,
+        model: null,
+        stream: true,
+        status: 499,
+        error: null,
+        duration_ms: 5,
+        first_token_ms: null,
+        prompt_tokens: null,
+        completion_tokens: null,
+      });
+    },
+  );
+
+  test("without a team can't be seen by anyone", async () => {
+    const id = randomUUID();
+    await saveTraces(database.db, [{ id, startedAt: new Date(), status: 401, durationMs: 1 }]);
+
+    expect((await lookUp(id)).statusCode).toBe(404);
+    expect((await lookUp(id, "Bearer nobody")).statusCode).toBe(401);
+    expect((await lookUp(id, "")).statusCode).toBe(401);
+  });
+
+  test("can be looked up when the test endpoints are off", async () => {
+    const other = createControlPlane({ db: database.db, evalHooksEnabled: false });
+    const headers = { authorization: `Bearer ${key}` };
+
+    expect((await other.inject({ url: `/api/traces/${id}`, headers })).statusCode).toBe(200);
+    await other.close();
+  });
+});
