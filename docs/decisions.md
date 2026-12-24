@@ -18,3 +18,11 @@ One line for each choice someone might question. Newest last.
 | Postgres also refuses a negative limit | Checking in our code alone | Several services will write limits, and one that forgets to check can't save a bad one |
 | Tests use a real Postgres | A fake or in-memory database | Constraints, transactions and lost connections behave as they do in production |
 | Database changes run as their own command | At startup of each service | Two copies starting together would both try to change the tables |
+| A request field we don't know is dropped | Refusing it, or passing it on | Providers refuse different fields, and callers shouldn't have to know which provider they get |
+| Images, audio and files are refused with a 400 | Passing them on | We can't remove personal data from a picture. Dropping it quietly would give a wrong answer |
+| A provider's failure becomes a 503. Only its 400 reaches the caller | Passing every status on | A provider's 401 is about our key, but callers would think theirs is wrong |
+| A stream that stops without a finish reason ends in an error event | Trusting a clean end | Half an answer would look like a whole one |
+| A provider may be silent for 60 seconds | A limit on the whole stream | A long answer that keeps coming is fine. A silent one is not |
+| When the caller leaves, the provider call is cancelled | Letting it finish | We would pay for text that nobody reads |
+| Every request looks its key up in Postgres | Keeping keys in memory | About 1 ms, and a new key works at once. We add a copy in memory when measurements ask for it |
+| The health check doesn't test Postgres or the provider | Reporting both | Restarting the gateway repairs neither, and would cut off the streams that still work |
