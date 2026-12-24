@@ -1,0 +1,50 @@
+import { randomUUID } from "node:crypto";
+import { createServer, request as sendRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import { pipeline } from "node:stream";
+import type { Database } from "@tomato/db";
+import { createControlPlane } from "../apps/control-plane/src/server.ts";
+import { createGateway } from "../apps/gateway/src/server.ts";
+import { createMockProvider } from "../apps/mock-provider/src/server.ts";
+
+const host = "127.0.0.1";
+
+/** Runs every service in this process, behind one address as in production, with the fake LLM. */
+export async function startStack(db: Database, { port = 0, logger = false } = {}) {
+  const apiKey = randomUUID();
+  const mock = createMockProvider(apiKey);
+  await new Promise<void>((ready) => mock.listen(0, host, ready));
+  const provider = { name: "mock", url: `${urlOf(mock.address())}/v1`, apiKey, model: "mock-1" };
+
+  const gateway = createGateway({ db, provider, logger });
+  const controlPlane = createControlPlane({ db, evalHooksEnabled: true, logger });
+  await Promise.all([gateway.listen({ port: 0, host }), controlPlane.listen({ port: 0, host })]);
+
+  const front = createServer((request, response) => {
+    const app = request.url?.startsWith("/v1/") ? gateway : controlPlane;
+    const { method, headers, url = "/" } = request;
+    const onward = sendRequest(urlOf(app.server.address()) + url, { method, headers }, (reply) => {
+      response.writeHead(reply.statusCode ?? 502, reply.headers);
+      pipeline(reply, response, () => {});
+    });
+    // A caller who leaves must be noticed behind us, and a service that fails in front of us.
+    response.on("close", () => onward.destroy());
+    pipeline(request, onward, (error) => error && response.destroy());
+  });
+  await new Promise<void>((ready) => front.listen(port, host, ready));
+
+  return {
+    url: urlOf(front.address()),
+    async close() {
+      front.close();
+      front.closeAllConnections();
+      await Promise.all([gateway.close(), controlPlane.close()]);
+      mock.close();
+      mock.closeAllConnections();
+    },
+  };
+}
+
+function urlOf(address: AddressInfo | string | null) {
+  return `http://${host}:${(address as AddressInfo).port}`;
+}

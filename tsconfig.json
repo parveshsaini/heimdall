@@ -17,5 +17,5 @@
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["apps", "packages", "tests"]
+  "include": ["apps", "packages", "scripts", "tests"]
 }

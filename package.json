@@ -11,18 +11,21 @@
     }
   },
   "scripts": {
-    "check": "pnpm run --no-bail \"/^(lint|types|secrets|test|contract:fake)$/\"",
+    "check": "pnpm run --no-bail \"/^(lint|types|secrets|test|contract:fake|contract:local)$/\"",
     "lint": "biome check --error-on-warnings",
     "types": "tsc",
     "secrets": "secretlint --secretlintignore .gitignore \"**/*\"",
     "test": "vitest run",
     "contract": "node --env-file-if-exists=.env tests/contract/run.ts",
     "contract:fake": "pnpm contract fake",
+    "contract:local": "pnpm contract local gateway hooks",
+    "dev": "node --env-file-if-exists=.env scripts/dev.ts",
     "fix": "biome check --write",
     "prepare": "git config core.hooksPath .githooks || exit 0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
+    "@tomato/db": "workspace:*",
     "@types/node": "^24.19.5",
     "secretlint": "^15.1.0",
     "typescript": "^7.1.2",
