@@ -1,0 +1,8 @@
+{
+  "error": {
+    "message": "Invalid schema for response_format 'x': 'banana' is not valid under any of the given schemas.",
+    "type": "invalid_request_error",
+    "param": "response_format",
+    "code": null
+  }
+}

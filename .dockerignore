@@ -7,3 +7,4 @@
 !pnpm-workspace.yaml
 **/node_modules
 **/*.test.ts
+**/recordings

@@ -10,11 +10,12 @@ import type {
 import { z } from "zod";
 import { type ChatRequest, chatRequest } from "./chat-request.ts";
 import { ApiError, toApiError } from "./errors.ts";
-import { type Chunk, complete, type Provider, stream } from "./provider.ts";
+import { type Chunk, complete, stream } from "./provider.ts";
+import type { Providers } from "./providers.ts";
 
 export type ChatOptions = {
   db: Database;
-  provider: Provider;
+  providers: Providers;
   /** Milliseconds to wait for an answer, or for the next piece of a stream. */
   timeLimit?: number;
 };
@@ -24,7 +25,7 @@ const bodyLimit = 10 * 1024 * 1024;
 
 /** `POST /v1/chat/completions`, the path of every request, from top to bottom. */
 export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => {
-  const { db, provider, timeLimit = 60_000 } = options;
+  const { db, providers, timeLimit = 60_000 } = options;
   readAnyBodyAsJson(app);
 
   app.post(
@@ -33,6 +34,8 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
     { bodyLimit, onRequest: (request) => authenticate(db, request) },
     async (request, reply) => {
       const body = parse(request.body);
+      // A model we don't know, such as "auto", goes to the usual provider.
+      const provider = providers.find(({ model }) => model === body.model) ?? providers[0];
       const limits = { caller: untilCallerLeaves(reply), timeLimit };
       const heading = {
         id: `chatcmpl-${request.id}`,
@@ -50,10 +53,11 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
       // Wait for the first piece. Until something is sent, a failure can still have its own status.
       const first = await chunks.next();
       if (first.done) throw new Error("The stream ended without an answer or an error");
+      const withUsage = body.stream_options?.include_usage === true;
       return reply
         .type("text/event-stream")
         .header("cache-control", "no-cache")
-        .send(Readable.from(toEvents(heading, first.value, chunks, request.log)));
+        .send(Readable.from(toEvents(heading, first.value, chunks, withUsage, request.log)));
     },
   );
   done();
@@ -96,13 +100,18 @@ async function* toEvents(
   heading: object,
   first: Chunk,
   rest: AsyncIterable<Chunk>,
+  withUsage: boolean,
   log: FastifyBaseLogger,
 ) {
   const event = (data: object) => `data: ${JSON.stringify(data)}\n\n`;
   const object = "chat.completion.chunk";
   try {
     yield event({ ...heading, object, ...first });
-    for await (const chunk of rest) yield event({ ...heading, object, ...chunk });
+    for await (const chunk of rest) {
+      // Many clients read choices[0] without checking that it exists.
+      if (chunk.usage && !withUsage) continue;
+      yield event({ ...heading, object, ...chunk });
+    }
     yield "data: [DONE]\n\n";
   } catch (error) {
     // The status was sent long ago, so this event is the only way left to say it.

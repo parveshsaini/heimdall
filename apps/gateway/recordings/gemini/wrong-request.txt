@@ -1,0 +1,8 @@
+[{
+  "error": {
+    "code": 400,
+    "message": "unrecognized type 'banana' at top-level",
+    "status": "INVALID_ARGUMENT"
+  }
+}
+]

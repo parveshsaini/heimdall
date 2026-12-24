@@ -1,14 +1,20 @@
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
+import { parseArgs } from "node:util";
 import { createTestDatabase } from "@tomato/db/testing";
 import { startVitest } from "vitest/node";
+import { realProviders } from "../../apps/gateway/src/providers.ts";
 import { createMockProvider } from "../../apps/mock-provider/src/server.ts";
 import { startStack } from "../../scripts/stack.ts";
 import { ScoreReporter } from "./score.ts";
 
-const [target, ...areas] = process.argv.slice(2);
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { model: { type: "string" } },
+});
+const [target, ...areas] = positionals;
 if (!target) {
-  console.error("Usage: pnpm contract <url | local | fake | openai> [area...]");
+  console.error("Usage: pnpm contract <url | local | real | fake | openai> [area...] [--model x]");
   process.exit(2);
 }
 
@@ -28,10 +34,11 @@ if (target === "openai") {
   await run(`http://127.0.0.1:${port}`, ["gateway"], { CONTRACT_KEY: key });
   server.close();
   server.closeAllConnections();
-} else if (target === "local") {
-  // Everything in this repo, with the fake LLM and a database that is deleted afterwards.
+} else if (target === "local" || target === "real") {
+  // Everything in this repo, with a database that is deleted afterwards. "real" costs money.
+  const providers = target === "real" ? realProviders(process.env) : undefined;
   const database = await createTestDatabase();
-  const stack = await startStack(database.db);
+  const stack = await startStack(database.db, { providers });
   await run(stack.url, areas);
   await stack.close();
   await database.drop();
@@ -48,7 +55,8 @@ async function run(url: string, areas: string[], env: Record<string, string> = {
     process.exit(2);
   }
 
-  Object.assign(process.env, { CONTRACT_URL: url, ...env });
+  const params = values.model && { CONTRACT_PARAMS: JSON.stringify({ model: values.model }) };
+  Object.assign(process.env, { CONTRACT_URL: url, ...params, ...env });
   const vitest = await startVitest(areas, {
     config: `${import.meta.dirname}/vitest.config.ts`,
     watch: false,
