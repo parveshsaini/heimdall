@@ -11,11 +11,13 @@
     }
   },
   "scripts": {
-    "check": "pnpm run --no-bail \"/^(lint|types|secrets|test)$/\"",
+    "check": "pnpm run --no-bail \"/^(lint|types|secrets|test|contract:fake)$/\"",
     "lint": "biome check --error-on-warnings",
     "types": "tsc",
     "secrets": "secretlint --secretlintignore .gitignore \"**/*\"",
     "test": "vitest run",
+    "contract": "node --env-file-if-exists=.env tests/contract/run.ts",
+    "contract:fake": "pnpm contract fake",
     "fix": "biome check --write",
     "prepare": "git config core.hooksPath .githooks || exit 0"
   },

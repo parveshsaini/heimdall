@@ -10,6 +10,7 @@ The platform is being built in small pull requests. Look in `apps/` and `package
 |---|---|
 | `pnpm install` | Install everything, including the pinned Node version, and turn on the Git hook |
 | `pnpm check` | Lint, types, secret scan and tests. CI runs the same command |
+| `pnpm contract <url>` | Test any deployment from outside and print a score per area. Not part of `pnpm check` |
 | `pnpm fix` | Correct formatting |
 | `pnpm vitest run <path>` | Run one test file |
 
@@ -74,4 +75,5 @@ External tests depend on these exact shapes. Don't change them.
 Workflows in `.claude/skills/`. Agents that don't load skills can read them as plain files.
 
 - `implement-change`: from a requirement to tested code
+- `write-contract-test`: a test that works against any URL
 - `open-pull-request`: from finished work to a pull request ready for review
