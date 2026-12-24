@@ -1,0 +1,106 @@
+# Everything that runs on the server. start.sh starts it, with the settings in /etc/tomato.env.
+#
+# No two services may listen on the same port. Docker gives the address of a stopped container to
+# the next one that starts. With equal ports, a release can leave Caddy connected to the wrong one.
+name: tomato-production
+
+x-service: &service
+  image: ghcr.io/parveshsaini/tomato/services:${COMMIT:?}
+  restart: unless-stopped
+  # Passes the signal to stop on to Node, and ends programs that ignore it.
+  init: true
+
+x-health: &health
+  interval: 30s
+  timeout: 5s
+  # Checks often at first, so a release doesn't wait 30 seconds for the first result.
+  start_period: 30s
+  start_interval: 1s
+
+x-database: &database
+  DATABASE_URL: postgres://postgres@postgres/tomato
+  PGPASSWORD: ${POSTGRES_PASSWORD:?}
+
+services:
+  # The only service that publishes a port. Docker opens published ports to the whole internet,
+  # past the server's own firewall.
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    ports: ["80:80", "${HTTPS_PORT:-443}:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?}
+    volumes:
+      # The folder, not the file. Git replaces a changed file, and Caddy would still see the old one.
+      - ./caddy:/etc/caddy:ro
+      # Holds the HTTPS certificate. Let's Encrypt gives out only five a week for one hostname.
+      - caddy-data:/data
+    healthcheck:
+      test: wget --quiet --output-document /dev/null http://127.0.0.1:2019/config/
+      start_period: 30s
+      start_interval: 1s
+    mem_limit: 256m
+
+  gateway:
+    <<: *service
+    command: [node, apps/gateway/src/main.ts]
+    environment:
+      <<: *database
+      MOCK_PROVIDER_URL: http://mock-provider:4010/v1
+      MOCK_API_KEY: &mock-key internal
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      <<: *health
+      test: node --eval 'if (!(await fetch("http://127.0.0.1:4000/health")).ok) throw "unhealthy"'
+    # Lets open streams finish. Docker waits only 10 seconds by default.
+    stop_grace_period: 1m
+    mem_limit: 768m
+
+  control-plane:
+    <<: *service
+    command: [node, apps/control-plane/src/main.ts]
+    environment:
+      <<: *database
+      EVAL_HOOKS_ENABLED: ${EVAL_HOOKS_ENABLED:-false}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      <<: *health
+      test: node --eval 'if (!(await fetch("http://127.0.0.1:4001/health")).ok) throw "unhealthy"'
+    mem_limit: 256m
+
+  # The fake LLM. Only the gateway can reach it, so its key is no secret.
+  mock-provider:
+    <<: *service
+    command: [node, apps/mock-provider/src/main.ts]
+    environment:
+      MOCK_API_KEY: *mock-key
+    mem_limit: 256m
+
+  # Brings the tables up to date, then stops.
+  migrate:
+    <<: *service
+    command: [node, packages/db/src/migrate.ts]
+    restart: "no"
+    environment: *database
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg17-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tomato
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      # Over TCP, because the temporary server used during setup answers only on its socket.
+      test: pg_isready --host 127.0.0.1 --username postgres
+      start_period: 1m
+      start_interval: 1s
+    mem_limit: 1g
+
+volumes:
+  caddy-data:
+  postgres:

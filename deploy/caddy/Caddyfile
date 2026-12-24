@@ -1,0 +1,28 @@
+{
+	servers {
+		# Not HTTP/3. It needs UDP, which the firewall doesn't let in.
+		protocols h1 h2
+	}
+}
+
+# Don't add flush_interval. Caddy already passes streams on piece by piece, and with -1 it no
+# longer tells the gateway that a caller has left.
+(service) {
+	# During a release, requests wait for the new version. A little longer than stop_grace_period.
+	lb_try_duration 70s
+	transport http {
+		# Fastify closes an idle connection after 72 seconds. Caddy must let go of it first, or a
+		# request can leave on a connection that is just closing.
+		keepalive 60s
+	}
+}
+
+# A hostname gets an HTTPS certificate by itself. CI uses http://localhost.
+{$SITE_ADDRESS} {
+	reverse_proxy /v1/* gateway:4000 {
+		import service
+	}
+	reverse_proxy control-plane:4001 {
+		import service
+	}
+}
