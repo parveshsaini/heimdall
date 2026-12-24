@@ -128,6 +128,13 @@ test("the hooks don't exist when they are switched off", async () => {
   expect(await countTeams()).toBe(before);
 });
 
+test("the health check answers without Postgres, and with the hooks switched off", async () => {
+  const db = connect("postgres://someone@127.0.0.1:1/private");
+  const app = createControlPlane({ db, evalHooksEnabled: false });
+
+  expect((await app.inject("/health")).statusCode).toBe(200);
+});
+
 test("a database failure gives a 500 that reveals nothing about our setup", async () => {
   const db = connect("postgres://someone@127.0.0.1:1/private");
   const broken = createControlPlane({ db, evalHooksEnabled: true });
