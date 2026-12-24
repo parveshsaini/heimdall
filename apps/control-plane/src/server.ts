@@ -19,6 +19,9 @@ export function createControlPlane({ db, evalHooksEnabled, logger = false }: Opt
     return reply.status(500).send(new Error("Something went wrong on our side"));
   });
 
+  // Only says that this process runs, as in the gateway.
+  app.get("/health", () => ({ status: "ok" }));
+
   if (evalHooksEnabled) app.register(evalHooks, { db });
   return app;
 }

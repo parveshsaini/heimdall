@@ -1,0 +1,9 @@
+# Only what the services need. Everything else stays out, including .env.
+*
+!apps
+!packages
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+**/node_modules
+**/*.test.ts

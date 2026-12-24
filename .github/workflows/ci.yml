@@ -8,6 +8,15 @@ on:
 permissions:
   contents: read
 
+# Merges go live one after another, in order. On a pull request, a new push replaces the old run.
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The contract test areas that are built so far, as in contract:local in package.json.
+  AREAS: gateway hooks
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -19,3 +28,67 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: docker compose up --detach --wait --quiet-pull
       - run: pnpm check
+
+  # Runs everything as the server does, before it can reach the server.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/parveshsaini/tomato/services:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: docker build --tag "$IMAGE" .
+      - name: Start it as on the server, without HTTPS
+        run: |
+          {
+            echo "SITE_ADDRESS=http://localhost"
+            # GitHub uses port 443 itself on some of these machines.
+            echo "HTTPS_PORT=8443"
+            echo "POSTGRES_PASSWORD=$(uuidgen)"
+            echo "EVAL_HOOKS_ENABLED=true"
+          } | sudo tee /etc/tomato.env > /dev/null
+          deploy/start.sh
+      - run: pnpm contract http://localhost $AREAS
+      - name: Publish the image
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username github --password-stdin
+          docker push --quiet "$IMAGE"
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: [check, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Holds the SSH key, and gives it only to runs on main.
+    environment:
+      name: production
+      url: https://tomato.parveshsaini.com
+    env:
+      # The server runs deploy/release.sh for this key, whatever command we send.
+      RELEASE: ssh -i ~/.ssh/deploy root@tomato.parveshsaini.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Release
+        id: release
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          echo "$KEY" | install -D --mode 600 /dev/stdin ~/.ssh/deploy
+          cat deploy/known_hosts >> ~/.ssh/known_hosts
+          previous=$($RELEASE "$GITHUB_SHA")
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+      - name: Test the live site
+        run: pnpm contract https://tomato.parveshsaini.com $AREAS
+      - name: Go back to the version before
+        if: failure() && steps.release.outputs.previous
+        run: $RELEASE "${{ steps.release.outputs.previous }}"

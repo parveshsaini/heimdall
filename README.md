@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses a fake LLM for now. Real providers, fallback, limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses a fake LLM for now. Real providers, fallback, limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
 
 ## Try it
 
@@ -75,6 +75,27 @@ Add area names to run only those, such as `pnpm contract <url> routing limits`. 
 **Failures on demand:** a marker in the message makes the fake LLM fail, such as `[mock 500]`, `[mock hang]` or `[mock drop-midway]`. [outcome.ts](apps/mock-provider/src/outcome.ts) lists them all.
 
 **Changing a table:** edit [schema.ts](packages/db/src/schema.ts), run `pnpm --filter @tomato/db generate`, and commit the migration it writes. `pnpm --filter @tomato/db migrate` applies it, and so does `pnpm dev`.
+
+## Deployment
+
+Every merge into `main` goes live by itself:
+
+1. CI runs the checks and builds one image that holds every service. It starts that image with the server's own Compose file and Caddy settings, and runs the contract tests against it.
+2. The server fetches the image, updates the database and restarts the services. Open streams get a minute to finish, and new requests wait for the new version.
+3. The contract tests run against the live address. If one fails, the version before comes back.
+
+Everything runs on one Ubuntu server, from [deploy/compose.yaml](deploy/compose.yaml). Only Caddy can be reached from the internet. It provides HTTPS and passes `/v1/*` to the gateway and the rest to the control plane.
+
+**Rolling back, checking and adding a setting:** see the [deploy guide](.claude/skills/deploy/SKILL.md).
+
+**Your own server:** point a hostname at a fresh Ubuntu server, and let in only ports 22, 80 and 443. Then run these with your own values:
+
+```sh
+ssh root@<server> 'cat > setup.sh && bash setup.sh <hostname>' < deploy/setup-server.sh
+ssh root@<server> 'cd /srv/tomato && docker build --tag ghcr.io/parveshsaini/tomato/services:$(git rev-parse HEAD) . && deploy/start.sh'
+```
+
+The settings are in `/etc/tomato.env` on the server. The test endpoints are off there until you set `EVAL_HOOKS_ENABLED=true` and run `deploy/start.sh` again.
 
 ## Why it is built this way
 

@@ -52,6 +52,7 @@ External tests depend on these exact shapes. Don't change them.
 - **Personal data** is redacted before it reaches a provider, a log or a table. If redaction fails, the request stops.
 - **Streams:** once the first content is sent, never switch provider. End with an error event instead.
 - **Our own 429s** carry `x-should-retry: false`. Otherwise the OpenAI SDK retries them and hides the limit.
+- **Settings:** a merge into `main` goes live by itself. A new environment variable must be on the server before that. See the `deploy` skill.
 - **Circuit breaker:** an open breaker moves a provider to the end of the list. It never fails a request by itself.
 
 ## Code
@@ -80,4 +81,5 @@ Workflows in `.claude/skills/`. Agents that don't load skills can read them as p
 
 - `implement-change`: from a requirement to tested code
 - `write-contract-test`: a test that works against any URL
+- `deploy`: release, check and roll back the live site, or add a setting to it
 - `open-pull-request`: from finished work to a pull request ready for review
