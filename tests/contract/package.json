@@ -1,0 +1,8 @@
+{
+  "name": "@heimdall/contract-tests",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "openai": "^7.82.1"
+  }
+}
