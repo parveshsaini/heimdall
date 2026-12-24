@@ -82,7 +82,9 @@ const tokenLimit = optional(z.int().positive());
 
 /**
  * What callers may ask for. Fields that aren't here are dropped, not refused: providers differ in
- * what they accept, and callers shouldn't have to know which one they get.
+ * what they accept, and callers shouldn't have to know which one they get. So `seed` and the two
+ * penalties are missing on purpose. GPT-6 Luna answers a penalty with a 500, and Gemini refuses all
+ * three.
  */
 export const chatRequest = z
   .object({
@@ -94,12 +96,9 @@ export const chatRequest = z
     max_completion_tokens: tokenLimit,
     temperature: optional(z.number().min(0).max(2)),
     top_p: optional(z.number().min(0).max(1)),
-    presence_penalty: optional(z.number().min(-2).max(2)),
-    frequency_penalty: optional(z.number().min(-2).max(2)),
     stop: optional(
       z.union([z.string(), z.array(z.string())], { error: "Expected text or a list of texts" }),
     ),
-    seed: optional(z.int()),
     n: optional(z.literal(1, { error: "Only one answer per request is supported" })),
     tools: optionalList(tool),
     tool_choice: optional(toolChoice),

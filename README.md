@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses a fake LLM for now. Real providers, fallback, limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It can use OpenAI and Gemini, but the live site stays on a fake LLM until spending can be limited. Fallback, limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
 
 ## Try it
 
@@ -24,6 +24,8 @@ curl localhost:3000/v1/chat/completions -H "Authorization: Bearer <api_key>" \
 ```
 
 The official OpenAI libraries work too. Set the base URL to `http://localhost:3000/v1`. The key is shown only once, because we store just its hash.
+
+**With real models:** put `OPENAI_API_KEY` and `GEMINI_API_KEY` in `.env` and run `pnpm dev real`. This costs money. Set `model` to choose who answers: `gpt-6-luna` or `gemini-3.5-flash-lite`. Any other name, such as `auto`, goes to the first.
 
 ## Run the checks
 
@@ -58,7 +60,15 @@ pnpm contract https://your-gateway.example.com
 
 Add area names to run only those, such as `pnpm contract <url> routing limits`. The areas are the `*.contract.ts` files in [tests/contract](tests/contract). A full run sends about 240 short requests and takes a little over a minute, because one test waits for a rate limit to clear.
 
-`pnpm contract local` starts every service with the fake LLM and an empty database, and tests that. `pnpm contract openai` runs the compatibility tests against OpenAI's own API, to check the tests themselves. It needs `OPENAI_API_KEY` in `.env`, and costs a little money.
+| Instead of a URL | Tests |
+|---|---|
+| `local` | Every service in this repo, with the fake LLM and an empty database |
+| `real` | The same with OpenAI and Gemini. Needs both keys in `.env`, and costs about a cent |
+| `openai` | OpenAI's own API, to check the compatibility tests themselves. Costs less than a cent |
+
+Add `--model gemini-3.5-flash-lite` to choose which model answers.
+
+**How providers really behave:** some tests replay answers that OpenAI and Gemini once gave, from [recordings](apps/gateway/recordings). After changing a model or what we send, record them again with `pnpm --filter @tomato/gateway record`. That needs both keys too, and costs less than a cent.
 
 ## Run one service alone
 
@@ -66,7 +76,7 @@ Add area names to run only those, such as `pnpm contract <url> routing limits`. 
 
 | Name | Port | What it does |
 |---|---|---|
-| `gateway` | 4000 | Answers `/v1/chat/completions`. `/health` says whether it is running |
+| `gateway` | 4000 | Answers `/v1/chat/completions`. `/health` says whether it is running. Uses the fake LLM if `MOCK_PROVIDER_URL` is set, otherwise the real providers |
 | `control-plane` | 4001 | Creates teams and API keys. For now, only through the two test endpoints |
 | `mock-provider` | 4010 | The fake LLM. It speaks OpenAI's format, costs nothing, and repeats what it was sent |
 

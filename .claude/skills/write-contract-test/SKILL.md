@@ -11,6 +11,8 @@ A contract test knows only a URL. It can't see our code, database or logs, so it
 pnpm contract http://localhost:3000           # every area, with a score for each
 pnpm contract http://localhost:3000 limits    # one area
 pnpm contract local                           # this repo, with the fake LLM. Add areas here too
+pnpm contract real gateway                    # this repo with OpenAI. Costs money
+pnpm contract real gateway --model gemini-3.5-flash-lite                       # and with Gemini
 pnpm contract fake                            # compatibility tests against the fake LLM
 pnpm contract openai                          # the same tests against OpenAI's API. Costs money
 ```
@@ -25,7 +27,8 @@ One `<area>.contract.ts` file per area. The file name is the name in the score.
 
 - **Start with `createTeam()`** in every test. Limits, spend and saved answers belong to a team, so nothing leaks between tests. They run in random order.
 - **Send requests with `ask()`** when they must succeed. It checks the whole shape of the reply, streamed or not. Use `chat()` with `expectError()` when they must fail.
-- **Use `codeWord()`** when the answer matters. Ask the model to repeat a made-up word and look for it. Never compare whole sentences, because a real model words things differently each time.
+- **Use `codeWord()`** when the answer matters. Ask the model to repeat a made-up word and look for it. Never compare whole sentences, because a real model words things differently each time. Inside other text, make the word a name: "a bapuki storm" comes back as "stormy", but the station "Bapuki" stays.
+- **Try it on both real providers,** more than once. A test that fails now and then would undo a good release.
 - **Test both ways** with `bothWays`, since plain and streamed replies take different paths.
 - **Keep it cheap.** Production runs use paid models, so ask for short answers.
 

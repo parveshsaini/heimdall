@@ -62,7 +62,7 @@ type Options = { db?: Database; timeLimit?: number; logger?: boolean };
 
 function createTestGateway(providerUrl: string, options: Options) {
   const provider = { name: "fake", url: providerUrl, apiKey: providerKey, model: "fake-1" };
-  return createGateway({ db: database.db, provider, ...options });
+  return createGateway({ db: database.db, providers: [provider], ...options });
 }
 
 async function startGateway(providerUrl: string, options: Options = {}) {
@@ -162,6 +162,26 @@ describe("the reply", () => {
   });
 });
 
+test("a model asked for by name answers itself, and any other name gets the first provider", async () => {
+  const server = await startProvider(createMockProvider(providerKey));
+  const fake = { name: "fake", url: server, apiKey: providerKey };
+  const app = createGateway({
+    db: database.db,
+    providers: [
+      { ...fake, model: "first" },
+      { ...fake, model: "second" },
+    ],
+  });
+  cleanUps.push(() => app.close());
+  const gateway = await app.listen({ port: 0, host: "127.0.0.1" });
+  const answeredBy = async (model: string) =>
+    (await (await chat(gateway, "hello", { fields: { model } })).json()).model;
+
+  expect(await answeredBy("second")).toBe("second");
+  expect(await answeredBy("first")).toBe("first");
+  expect(await answeredBy("auto")).toBe("first");
+});
+
 describe("what the provider receives", () => {
   test("our key and our model, never the caller's", async () => {
     let received:
@@ -182,11 +202,35 @@ describe("what the provider receives", () => {
     expect(received?.body).toEqual({
       model: "fake-1",
       messages: [{ role: "user", content: "hello" }],
+      reasoning_effort: "none",
     });
     expect(received?.headers.authorization).toBe(`Bearer ${providerKey}`);
     expect(JSON.stringify(received)).not.toContain(key);
     expect(JSON.stringify(received)).not.toContain("from the caller");
   });
+
+  test.each([undefined, null, { include_usage: false }, { include_usage: true }])(
+    "always a request for token counts, passed on only if the caller wants them: %j",
+    async (stream_options) => {
+      const counts = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
+      let received: unknown;
+      const provider = await scriptedProvider(async (response, request) => {
+        received = await json(request);
+        response.write(chunk({ role: "assistant", content: "hi" }, "stop"));
+        response.end(`data: ${JSON.stringify({ choices: [], usage: counts })}\n\n`);
+      });
+      const fields = { stream: true, stream_options };
+      const reply = await events(await chat(await startGateway(provider), "hello", { fields }));
+
+      expect(received).toMatchObject({ stream_options: { include_usage: true } });
+      const shown = reply.filter((piece) => piece.usage);
+      expect(shown).toEqual(
+        stream_options?.include_usage
+          ? [expect.objectContaining({ choices: [], usage: counts })]
+          : [],
+      );
+    },
+  );
 
   test("streams one after another over the same connection", async () => {
     // A new connection to a real provider costs several trips across the world.

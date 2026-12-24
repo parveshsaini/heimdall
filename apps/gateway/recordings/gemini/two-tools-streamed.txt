@@ -1,0 +1,8 @@
+data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"extra_content":{"google":{"thought_signature":"EqQBCqEBAVjVB3uzukb3JNnyayAmOtxKJqsMhfVqPnnPGZL1WXOcFsXvSkv2rYAc4HV51YuFcX630rx65kQvuJA3Xp9x1g5EisfjhQic+rZi2n7NaLLD0R15k14SoS2gZBirKBac7sO68md+0YSP7qySGs5WEYjtWDwQuEILOQoHBmGjB292b37DRvyYJ9p+4zQX5mog65jUPFjwU2nSmObf2gAuJ/A="}},"function":{"arguments":"{\"city\":\"Mumbai\"}","name":"get_weather"},"id":"call_6628622873767235707","type":"function"}]},"index":0}],"created":1798114521,"id":"2Qwta5iTGvXFg8UPkezAsAw","model":"gemini-3.5-flash-lite","object":"chat.completion.chunk","usage":{"completion_tokens":16,"prompt_tokens":120,"total_tokens":136}}
+
+data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"function":{"arguments":"{\"city\":\"Mumbai\"}","name":"get_time"},"id":"call_6628622873767236176","type":"function"}]},"index":0}],"created":1798114521,"id":"2Qwta5iTGvXFg8UPkezAsAw","model":"gemini-3.5-flash-lite","object":"chat.completion.chunk","usage":{"completion_tokens":32,"prompt_tokens":120,"total_tokens":152}}
+
+data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":"stop","index":0}],"created":1798114521,"id":"2Qwta5iTGvXFg8UPkezAsAw","model":"gemini-3.5-flash-lite","object":"chat.completion.chunk","usage":{"completion_tokens":32,"prompt_tokens":120,"total_tokens":152}}
+
+data: [DONE]
+

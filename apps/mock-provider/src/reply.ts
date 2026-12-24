@@ -28,6 +28,7 @@ export const chatRequest = z.object({
   tool_choice: z
     .union([z.string(), z.object({ function: z.object({ name: z.string() }) })])
     .optional(),
+  parallel_tool_calls: z.boolean().nullish(),
   response_format: z
     .object({
       type: z.string(),
@@ -97,13 +98,15 @@ function createAnswer(request: ChatRequest, text: string, brokenJson: boolean): 
 }
 
 /** Calls each tool on offer once, unless the conversation ends with a tool's result. */
-function createToolCalls({ messages, tools = [], tool_choice: choice }: ChatRequest) {
+function createToolCalls(request: ChatRequest) {
+  const { messages, tools = [], tool_choice: choice, parallel_tool_calls: parallel } = request;
   const last = messages.at(-1);
   if (choice === "none" || last?.role === "tool") return [];
 
   const question = allText({ model: "", messages: last ? [last] : [] });
   return tools
     .filter((tool) => typeof choice !== "object" || choice.function.name === tool.function.name)
+    .slice(0, parallel === false ? 1 : undefined)
     .map((tool) => ({
       id: `call_${randomUUID()}`,
       type: "function",

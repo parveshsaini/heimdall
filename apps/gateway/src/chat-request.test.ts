@@ -17,9 +17,11 @@ function problem(fields: object) {
   return error?.issues[0];
 }
 
-test("fields we don't know are dropped, because a provider may refuse them", () => {
-  const extras = { user: "customer-42", metadata: { feature: "refunds" }, from_the_future: true };
-
+test.each([
+  [{ user: "customer-42", metadata: { feature: "refunds" }, from_the_future: true }],
+  // Known, but at least one provider fails on each.
+  [{ seed: 7, presence_penalty: 0.5, frequency_penalty: 0 }],
+])("%j is dropped, because a provider may refuse it", (extras) => {
   expect(parse(extras)).toEqual({ model: "auto", messages });
 });
 
@@ -27,7 +29,7 @@ test("null means the same as a missing field", () => {
   const nulls = Object.fromEntries(
     [
       ["stream", "stream_options", "max_tokens", "max_completion_tokens", "temperature", "top_p"],
-      ["stop", "seed", "n", "tools", "tool_choice", "parallel_tool_calls", "response_format"],
+      ["stop", "n", "tools", "tool_choice", "parallel_tool_calls", "response_format"],
     ]
       .flat()
       .map((name) => [name, null]),
@@ -37,11 +39,7 @@ test("null means the same as a missing field", () => {
 });
 
 test("zero is a value", () => {
-  expect(parse({ temperature: 0, top_p: 0, seed: 0 })).toMatchObject({
-    temperature: 0,
-    top_p: 0,
-    seed: 0,
-  });
+  expect(parse({ temperature: 0, top_p: 0 })).toMatchObject({ temperature: 0, top_p: 0 });
 });
 
 test.each([

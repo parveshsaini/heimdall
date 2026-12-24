@@ -15,11 +15,28 @@ import {
   system,
   user,
 } from "./client.ts";
-import { answerQuestion, bothWays, callTool, runAgent, weatherTool } from "./scenarios.ts";
+import {
+  answerQuestion,
+  bothWays,
+  callTool,
+  runAgent,
+  weatherQuestion,
+  weatherReport,
+  weatherTool,
+} from "./scenarios.ts";
 
 // These also pass against OpenAI's own API. If one fails there, the test is wrong.
 
 const messages = [user("Say hello")];
+
+const timeTool = {
+  type: "function",
+  function: { ...weatherTool.function, name: "get_time", description: "Get the local time" },
+};
+const callBoth = {
+  messages: [user("Call both tools for Mumbai now: get_weather and get_time.")],
+  tools: [weatherTool, timeTool],
+};
 
 let key: string;
 beforeEach(async () => {
@@ -34,21 +51,18 @@ describe.each(bothWays)("$way", ({ stream }) => {
   test("uses a tool's result in its answer", () => runAgent(key, stream));
 
   test("keeps two tool calls apart", async () => {
-    const timeTool = {
-      type: "function",
-      function: { ...weatherTool.function, name: "get_time", description: "Get the local time" },
-    };
-    const question = "Call both tools for Mumbai now: get_weather and get_time.";
-    const { toolCalls } = await ask(key, {
-      messages: [user(question)],
-      tools: [weatherTool, timeTool],
-      stream,
-    });
+    const { toolCalls } = await ask(key, { ...callBoth, stream });
 
     expect(toolCalls.map((call) => call.function.name).sort()).toEqual(["get_time", "get_weather"]);
     for (const call of toolCalls) {
       expect(JSON.parse(call.function.arguments).city).toMatch(/mumbai/i);
     }
+  });
+
+  test("calls one tool at a time when asked to", async () => {
+    const { toolCalls } = await ask(key, { ...callBoth, parallel_tool_calls: false, stream });
+
+    expect(toolCalls).toHaveLength(1);
   });
 
   test("accepts a tool conversation it didn't take part in", async () => {
@@ -217,7 +231,7 @@ describe("the official OpenAI library", () => {
     const cities: string[] = [];
     const request = {
       ...defaults,
-      messages: [{ role: "user", content: "What is the weather in Mumbai? Be exact." }],
+      messages: [{ role: "user", content: weatherQuestion }],
       tools: [
         {
           type: "function",
@@ -226,7 +240,7 @@ describe("the official OpenAI library", () => {
             parse: JSON.parse,
             function: ({ city }: { city: string }) => {
               cities.push(city);
-              return `${word} storm`;
+              return weatherReport(word);
             },
           },
         },
@@ -270,8 +284,8 @@ describe.skipIf(ownKey)("settings that some providers refuse", () => {
       temperature: 0.7,
       top_p: 0.9,
       seed: 7,
-      presence_penalty: 0,
-      frequency_penalty: 0,
+      presence_penalty: 0.5,
+      frequency_penalty: 0.5,
       user: "customer-42",
       n: 1,
       metadata: { feature: "refunds" },

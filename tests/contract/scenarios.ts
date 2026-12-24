@@ -7,7 +7,7 @@ export const weatherTool = {
   type: "function",
   function: {
     name: "get_weather",
-    description: "Get the current weather in a city",
+    description: "Get the current weather in a city, and the station that measured it",
     parameters: {
       type: "object",
       properties: { city: { type: "string", description: "City name, in English" } },
@@ -15,6 +15,14 @@ export const weatherTool = {
     },
   },
 };
+
+export const weatherQuestion =
+  "What is the weather in Mumbai right now, and which station measured it?";
+
+/** What the weather tool found. The word is a name, because a model may reword anything else. */
+export function weatherReport(word: string) {
+  return JSON.stringify({ condition: "light rain", temperature_c: 27, station: word });
+}
 
 /** Plain and streamed replies must behave the same, so most tests run once for each. */
 export const bothWays = [
@@ -36,7 +44,7 @@ export async function answerQuestion(key: string, stream: boolean, headers: Head
 }
 
 export async function callTool(key: string, stream: boolean, headers: Headers = {}) {
-  const messages = [user("What is the weather in Mumbai right now?")];
+  const messages = [user(weatherQuestion)];
   const answer = await ask(key, { messages, tools: [weatherTool], stream }, headers);
 
   expect(answer.finishReason).toBe("tool_calls");
@@ -56,14 +64,13 @@ export async function runAgent(
 ) {
   const { messages, answer } = await callTool(key, stream, firstTurn);
   const word = codeWord();
-  const result = { condition: `${word} storm`, note: "Tell the user the exact condition" };
   const history = [
     ...messages,
     { role: "assistant", content: answer.text || null, tool_calls: answer.toolCalls },
     {
       role: "tool",
       tool_call_id: answer.toolCalls[0]?.id,
-      content: JSON.stringify(result),
+      content: weatherReport(word),
     },
   ];
 

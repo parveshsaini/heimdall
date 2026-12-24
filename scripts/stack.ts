@@ -4,19 +4,26 @@ import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream";
 import type { Database } from "@tomato/db";
 import { createControlPlane } from "../apps/control-plane/src/server.ts";
+import type { Providers } from "../apps/gateway/src/providers.ts";
 import { createGateway } from "../apps/gateway/src/server.ts";
 import { createMockProvider } from "../apps/mock-provider/src/server.ts";
 
 const host = "127.0.0.1";
 
-/** Runs every service in this process, behind one address as in production, with the fake LLM. */
-export async function startStack(db: Database, { port = 0, logger = false } = {}) {
+type Options = { port?: number; logger?: boolean; providers?: Providers };
+
+/**
+ * Runs every service in this process, behind one address as in production. Uses the fake LLM unless
+ * given other providers.
+ */
+export async function startStack(db: Database, options: Options = {}) {
+  const { port = 0, logger = false } = options;
   const apiKey = randomUUID();
   const mock = createMockProvider(apiKey);
   await new Promise<void>((ready) => mock.listen(0, host, ready));
-  const provider = { name: "mock", url: `${urlOf(mock.address())}/v1`, apiKey, model: "mock-1" };
+  const fake = { name: "mock", url: `${urlOf(mock.address())}/v1`, apiKey, model: "mock-1" };
 
-  const gateway = createGateway({ db, provider, logger });
+  const gateway = createGateway({ db, providers: options.providers ?? [fake], logger });
   const controlPlane = createControlPlane({ db, evalHooksEnabled: true, logger });
   await Promise.all([gateway.listen({ port: 0, host }), controlPlane.listen({ port: 0, host })]);
 
