@@ -1,0 +1,521 @@
+import { once } from "node:events";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { json } from "node:stream/consumers";
+import { setTimeout as sleep } from "node:timers/promises";
+import { connect, createTeam, type Database } from "@tomato/db";
+import { createTestDatabase } from "@tomato/db/testing";
+import { createMockProvider } from "@tomato/mock-provider";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { createGateway } from "./server.ts";
+
+const providerKey = "the-key-that-only-we-know";
+const bothWays = [
+  { way: "in one piece", stream: false },
+  { way: "streamed", stream: true },
+];
+
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let key: string;
+/** The usual gateway, in front of the fake LLM. */
+let url: string;
+const cleanUps: (() => unknown)[] = [];
+
+beforeAll(async () => {
+  database = await createTestDatabase();
+  key = await createTeam(database.db, {});
+  url = await startGateway(await startProvider(createMockProvider(providerKey)));
+});
+
+afterAll(async () => {
+  for (const cleanUp of cleanUps.reverse()) await cleanUp();
+  await database.drop();
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+async function startProvider(server: Server) {
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  cleanUps.push(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+}
+
+/** A provider that does exactly what a test says. */
+function scriptedProvider(
+  script: (response: ServerResponse, request: IncomingMessage) => unknown,
+): Promise<string> {
+  return startProvider(createServer((request, response) => void script(response, request)));
+}
+
+/** Not a low port such as 1, because fetch refuses those without trying. */
+async function closedAddress() {
+  const server = createServer();
+  const address = await startProvider(server);
+  server.close();
+  return address;
+}
+
+type Options = { db?: Database; timeLimit?: number; logger?: boolean };
+
+function createTestGateway(providerUrl: string, options: Options) {
+  const provider = { name: "fake", url: providerUrl, apiKey: providerKey, model: "fake-1" };
+  return createGateway({ db: database.db, provider, ...options });
+}
+
+async function startGateway(providerUrl: string, options: Options = {}) {
+  const app = createTestGateway(providerUrl, options);
+  cleanUps.push(() => app.close());
+  return app.listen({ port: 0, host: "127.0.0.1" });
+}
+
+type Extra = { fields?: object; headers?: Record<string, string>; signal?: AbortSignal };
+
+function chat(gateway: string, text: string, { fields, headers, signal }: Extra = {}) {
+  return fetch(`${gateway}/v1/chat/completions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, ...headers },
+    body: JSON.stringify({
+      model: "auto",
+      messages: [{ role: "user", content: text }],
+      ...fields,
+    }),
+    signal,
+  });
+}
+
+/** The JSON of every event in a finished stream. */
+async function events(response: Response) {
+  const text = await response.text();
+  return text
+    .split("\n\n")
+    .filter(Boolean)
+    .map((event) => event.replace("data: ", ""))
+    .map((data) => (data === "[DONE]" ? data : JSON.parse(data)));
+}
+
+const chunk = (delta: object, finish_reason: string | null = null) =>
+  `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+
+describe("the reply", () => {
+  test.each(["auto", "banana", "some-vendor/Model-9:latest"])(
+    "names the model that answered, not %j",
+    async (model) => {
+      const whole = await (await chat(url, "hello", { fields: { model } })).json();
+      const pieces = await events(await chat(url, "hello", { fields: { model, stream: true } }));
+
+      expect(whole.model).toBe("fake-1");
+      expect(pieces.at(-1)).toBe("[DONE]");
+      for (const piece of pieces.slice(0, -1)) expect(piece.model).toBe("fake-1");
+    },
+  );
+
+  test.each(bothWays)("carries an ID that finds the request in our log, $way", async (fields) => {
+    const response = await chat(url, "hello", { fields });
+    const requestId = response.headers.get("x-request-id");
+    const body = fields.stream ? (await events(response))[0] : await response.json();
+
+    expect(requestId).toMatch(/^[\w-]{36}$/);
+    expect(body.id).toBe(`chatcmpl-${requestId}`);
+  });
+
+  test("leaves out what only one provider sends", async () => {
+    const provider = await scriptedProvider((response) =>
+      response.end(
+        JSON.stringify({
+          id: "theirs",
+          system_fingerprint: "fp_1",
+          choices: [{ message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+          usage: {
+            prompt_tokens: 3,
+            completion_tokens: 1,
+            total_tokens: 4,
+            prompt_tokens_details: { cached_tokens: 2 },
+          },
+        }),
+      ),
+    );
+    const body = await (await chat(await startGateway(provider), "hello")).json();
+
+    expect(body).toEqual({
+      id: expect.stringMatching(/^chatcmpl-/),
+      object: "chat.completion",
+      created: expect.any(Number),
+      model: "fake-1",
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "hi", refusal: null },
+          finish_reason: "stop",
+        },
+      ],
+      // Except for the token counts, because their details decide the price.
+      usage: {
+        prompt_tokens: 3,
+        completion_tokens: 1,
+        total_tokens: 4,
+        prompt_tokens_details: { cached_tokens: 2 },
+      },
+    });
+  });
+});
+
+describe("what the provider receives", () => {
+  test("our key and our model, never the caller's", async () => {
+    let received:
+      | { headers: IncomingMessage["headers"]; body: Record<string, unknown> }
+      | undefined;
+    const provider = await scriptedProvider(async (response, request) => {
+      received = {
+        headers: request.headers,
+        body: (await json(request)) as Record<string, unknown>,
+      };
+      response.writeHead(500).end();
+    });
+    await chat(await startGateway(provider), "hello", {
+      fields: { model: "gpt-4", unknown_field: 1 },
+      headers: { "x-anything": "from the caller" },
+    });
+
+    expect(received?.body).toEqual({
+      model: "fake-1",
+      messages: [{ role: "user", content: "hello" }],
+    });
+    expect(received?.headers.authorization).toBe(`Bearer ${providerKey}`);
+    expect(JSON.stringify(received)).not.toContain(key);
+    expect(JSON.stringify(received)).not.toContain("from the caller");
+  });
+
+  test("streams one after another over the same connection", async () => {
+    // A new connection to a real provider costs several trips across the world.
+    const mock = createMockProvider(providerKey);
+    const connections = vi.fn();
+    mock.on("connection", connections);
+    const gateway = await startGateway(await startProvider(mock));
+
+    for (let i = 0; i < 3; i++)
+      await events(await chat(gateway, "hi", { fields: { stream: true } }));
+
+    expect(connections).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("who may call", () => {
+  test.each(["bearer", "BEARER", "Bearer "])("accepts the scheme written as %j", async (scheme) => {
+    const headers = { authorization: `${scheme} ${key}` };
+
+    expect((await chat(url, "hello", { headers })).status).toBe(200);
+  });
+
+  test.each([
+    ["a key that was never made", () => `Bearer tomato_${"x".repeat(43)}`],
+    ["part of a real key", () => `Bearer ${key.slice(0, -1)}`],
+    ["a real key in the wrong case", () => `Bearer ${key.toUpperCase()}`],
+    ["a real key without its scheme", () => key],
+  ])("refuses %s", async (_name, authorization) => {
+    const response = await chat(url, "hello", { headers: { authorization: authorization() } });
+
+    expect(response.status).toBe(401);
+    expect((await response.json()).error.code).toBe("invalid_api_key");
+  });
+
+  test("a stranger's message isn't even read", async () => {
+    const response = await fetch(`${url}/v1/chat/completions`, { method: "POST", body: "{" });
+
+    // Reading it first would give a 400.
+    expect(response.status).toBe(401);
+  });
+});
+
+describe("errors in the request", () => {
+  test("name the field", async () => {
+    const response = await chat(url, "", {
+      fields: { messages: [{ role: "user", content: "a" }, { role: "wizard" }] },
+    });
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toEqual({
+      message: expect.stringMatching(/^messages\[1\]\.role: /),
+      type: "invalid_request_error",
+      param: "messages[1].role",
+      code: null,
+    });
+  });
+
+  test("a message that is far too long gets a 413 in the same shape", async () => {
+    const response = await chat(url, "x".repeat(11 * 1024 * 1024));
+
+    expect(response.status).toBe(413);
+    expect((await response.json()).error.type).toBe("invalid_request_error");
+  });
+
+  test("a long message is fine", async () => {
+    // Six times what Fastify accepts by default.
+    expect((await chat(url, "x".repeat(6 * 1024 * 1024))).status).toBe(200);
+  });
+
+  test("an unknown address gets a 404 in the same shape", async () => {
+    const response = await fetch(`${url}/v1/nothing`);
+
+    expect(response.status).toBe(404);
+    expect((await response.json()).error).toMatchObject({ type: "invalid_request_error" });
+  });
+
+  test("reads JSON sent without its content type, as curl -d does", async () => {
+    const headers = { "content-type": "application/x-www-form-urlencoded" };
+
+    expect((await chat(url, "hello", { headers })).status).toBe(200);
+  });
+});
+
+describe.each(bothWays)("when the provider fails, $way", ({ stream }) => {
+  test("its opinion that the request is wrong reaches the caller", async () => {
+    const response = await chat(url, "[mock 400]", { fields: { stream } });
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatchObject({
+      message: "Mock 400",
+      type: "invalid_request_error",
+    });
+  });
+
+  // A 401 or 404 here is about our key or our model. Passed on, it would blame the caller.
+  test.each(["401", "403", "404", "429", "500", "503", "drop"])(
+    "%s becomes a clear 503",
+    async (outcome) => {
+      const response = await chat(url, `[mock ${outcome}]`, { fields: { stream } });
+
+      expect(response.status).toBe(503);
+      const { error } = await response.json();
+      expect(error).toMatchObject({ type: "server_error", code: "provider_unavailable" });
+      expect(error.message).not.toMatch(/mock/i);
+    },
+  );
+
+  test("a provider that never answers is given up on, and hung up on", async () => {
+    let hungUp = false;
+    const provider = await scriptedProvider((response) =>
+      response.on("close", () => {
+        hungUp = true;
+      }),
+    );
+    const gateway = await startGateway(provider, { timeLimit: 200 });
+
+    expect((await chat(gateway, "hello", { fields: { stream } })).status).toBe(503);
+    await vi.waitFor(() => expect(hungUp).toBe(true));
+  });
+
+  test("an address where nothing listens becomes a 503", async () => {
+    const gateway = await startGateway(await closedAddress());
+
+    expect((await chat(gateway, "hello", { fields: { stream } })).status).toBe(503);
+  });
+
+  test.each([
+    ["a web page", "<h1>Bad gateway</h1>"],
+    ["JSON without an answer", "{}"],
+    ["a stream without an answer", "data: [DONE]\n\n"],
+    ["an error marked as a success", 'data: {"error":{"message":"overloaded"}}\n\n'],
+    ["nothing", ""],
+  ])("%s with status 200 becomes a 503", async (_name, body) => {
+    const gateway = await startGateway(await scriptedProvider((response) => response.end(body)));
+
+    expect((await chat(gateway, "hello", { fields: { stream } })).status).toBe(503);
+  });
+
+  test("our log says why it can't be reached", async () => {
+    const written = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const gateway = await startGateway(await closedAddress(), { logger: true });
+    await chat(gateway, "hello", { fields: { stream } });
+
+    expect(written.mock.calls.join("\n")).toContain("ECONNREFUSED");
+  });
+
+  test("our log says why, but never quotes a message", async () => {
+    // At the start, because a JSON error quotes only the first ten characters.
+    const reply = `${stream ? "data: " : ""}+9876543210 called\n\n`;
+    const provider = await scriptedProvider((response) => response.end(reply));
+    const written = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const gateway = await startGateway(provider, { logger: true });
+    await chat(gateway, "Call me on 9123456780", { fields: { stream } });
+
+    const log = written.mock.calls.join("\n");
+    expect(log).toContain("fake sent a reply we can't read");
+    expect(log).not.toMatch(/98765|91234/);
+    expect(log).not.toContain(key);
+  });
+});
+
+describe("when a stream breaks off", () => {
+  test.each<[string, (response: ServerResponse) => unknown]>([
+    ["the connection dies", (response) => response.destroy()],
+    ["it stops as if it were finished", (response) => response.end()],
+    ["it says it is done without a reason", (response) => response.end("data: [DONE]\n\n")],
+    ["it goes silent", () => {}],
+    ["it sends rubbish", (response) => response.write("data: <h1>\n\n")],
+  ])("the caller gets an error, not a short answer: %s", async (_name, breakOff) => {
+    const provider = await scriptedProvider(async (response) => {
+      response.write(chunk({ role: "assistant", content: "half an " }));
+      await sleep(50);
+      breakOff(response);
+    });
+    const gateway = await startGateway(provider, { timeLimit: 300 });
+    const received = await events(await chat(gateway, "hello", { fields: { stream: true } }));
+
+    expect(received[0].choices[0].delta.content).toBe("half an ");
+    expect(received.at(-1)).toEqual({
+      error: expect.objectContaining({ type: "server_error", code: "provider_unavailable" }),
+    });
+    expect(received).not.toContain("[DONE]");
+  });
+
+  test("a slow stream isn't cut off while pieces keep coming", async () => {
+    const provider = await scriptedProvider(async (response) => {
+      for (let i = 0; i < 8; i++) {
+        response.write(chunk({ content: `${i} ` }));
+        await sleep(100);
+      }
+      response.end(chunk({}, "stop"));
+    });
+    // Shorter than the whole answer, longer than any pause in it.
+    const gateway = await startGateway(provider, { timeLimit: 400 });
+    const received = await events(await chat(gateway, "hello", { fields: { stream: true } }));
+
+    expect(received).toHaveLength(10);
+    expect(received.at(-1)).toBe("[DONE]");
+  });
+});
+
+describe("when the caller", () => {
+  test.each(bothWays)("leaves, the provider is told to stop, $way", async ({ stream }) => {
+    const arrived = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const provider = await scriptedProvider(async (response) => {
+      response.on("close", () => stopped.resolve());
+      arrived.resolve();
+      if (stream) response.write(chunk({ role: "assistant", content: "one " }));
+    });
+    const gateway = await startGateway(provider);
+    const leave = new AbortController();
+    const reply = chat(gateway, "hello", { fields: { stream }, signal: leave.signal });
+    // In one piece, leaving is what ends the request.
+    const ended = stream ? reply : expect(reply).rejects.toThrow("aborted");
+    await arrived.promise;
+    if (stream) await (await reply).body?.getReader().read();
+    leave.abort();
+
+    await stopped.promise;
+    await ended;
+    // The gateway is unharmed.
+    expect((await fetch(`${gateway}/health`)).status).toBe(200);
+  });
+
+  test("reads slowly, the provider has to wait instead of filling our memory", async () => {
+    let sent = 0;
+    const provider = await scriptedProvider(async (response) => {
+      const piece = chunk({ content: "x".repeat(10_000) });
+      while (!response.destroyed) {
+        sent += piece.length;
+        if (!response.write(piece)) await Promise.race([once(response, "drain"), sleep(20_000)]);
+      }
+    });
+    const reply = await chat(await startGateway(provider), "hello", { fields: { stream: true } });
+
+    // Nobody reads the reply, so what is on its way must stop growing.
+    await vi.waitFor(
+      async () => {
+        const before = sent;
+        await sleep(300);
+        expect(sent).toBe(before);
+      },
+      { timeout: 8000 },
+    );
+    expect(sent).toBeGreaterThan(10_000);
+    expect(sent).toBeLessThan(20_000_000);
+    await reply.body?.cancel();
+  }, 10_000);
+
+  test("stops reading for good, the provider isn't kept waiting forever", async () => {
+    const stopped = Promise.withResolvers<void>();
+    const provider = await scriptedProvider(async (response) => {
+      response.on("close", () => stopped.resolve());
+      const piece = chunk({ content: "x".repeat(10_000) });
+      while (!response.destroyed) {
+        if (!response.write(piece)) await Promise.race([once(response, "drain"), stopped.promise]);
+      }
+    });
+    const gateway = await startGateway(provider, { timeLimit: 500 });
+    const reply = await chat(gateway, "hello", { fields: { stream: true } });
+
+    await stopped.promise;
+    await reply.body?.cancel();
+  });
+});
+
+describe("when Postgres", () => {
+  test("is down, a valid key gets a 503 and not a 401", async () => {
+    const db = connect("postgres://someone@127.0.0.1:1/private");
+    const response = await chat(await startGateway(await closedAddress(), { db }), "hello");
+
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toMatch(/select|127\.0\.0\.1|ECONNREFUSED|private/i);
+  });
+
+  test("accepts a question but never answers it, the request ends anyway", async () => {
+    const { rows } = await database.db.$client.query("SELECT current_database() AS name");
+    const db = connect(`postgres://postgres@127.0.0.1:5440/${rows[0].name}`, 300);
+    cleanUps.push(() => db.$client.end());
+    const gateway = await startGateway(await closedAddress(), { db });
+
+    // A migration can hold a lock like this one.
+    const locker = await database.db.$client.connect();
+    await locker.query("BEGIN; LOCK TABLE api_keys IN ACCESS EXCLUSIVE MODE");
+    const statuses = await Promise.all(
+      Array.from({ length: 15 }, async () => (await chat(gateway, "hello")).status),
+    );
+    await locker.query("ROLLBACK");
+    locker.release();
+
+    // More requests than connections, so the last ones had to wait for a free connection as well.
+    expect(new Set(statuses)).toEqual(new Set([503]));
+    // It recovers by itself. The provider is the one that is missing now.
+    const { error } = await (await chat(gateway, "hello")).json();
+    expect(error.code).toBe("provider_unavailable");
+  });
+});
+
+test("a key works on the very next request", async () => {
+  const fresh = await createTeam(database.db, {});
+  const response = await chat(url, "hello", { headers: { authorization: `Bearer ${fresh}` } });
+
+  expect(response.status).toBe(200);
+});
+
+test("the health check needs no key, and answers without Postgres or a provider", async () => {
+  const db = connect("postgres://someone@127.0.0.1:1/private");
+  const gateway = await startGateway(await closedAddress(), { db });
+
+  expect((await fetch(`${gateway}/health`)).status).toBe(200);
+});
+
+test("a restart lets open streams finish, and then doesn't wait around", async () => {
+  const provider = await startProvider(createMockProvider(providerKey));
+  const app = createTestGateway(provider, {});
+  const gateway = await app.listen({ port: 0, host: "127.0.0.1" });
+  const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
+  const response = await chat(gateway, words, { fields: { stream: true } });
+
+  const closed = app.close();
+  const received = await events(response);
+  const finished = performance.now();
+  await closed;
+
+  expect(received.at(-1)).toBe("[DONE]");
+  expect(received.map((piece) => piece.choices?.[0]?.delta.content ?? "").join("")).toContain(
+    words,
+  );
+  expect(performance.now() - finished).toBeLessThan(1000);
+  await expect(chat(gateway, "hello")).rejects.toThrow("fetch failed");
+});

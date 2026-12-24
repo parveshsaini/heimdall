@@ -1,0 +1,17 @@
+{
+  "name": "@tomato/gateway",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=../../.env src/main.ts"
+  },
+  "dependencies": {
+    "@tomato/db": "workspace:*",
+    "@tomato/shared": "workspace:*",
+    "fastify": "^5.12.10",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tomato/mock-provider": "workspace:*"
+  }
+}

@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
+import { createTestDatabase } from "@tomato/db/testing";
 import { startVitest } from "vitest/node";
 import { createMockProvider } from "../../apps/mock-provider/src/server.ts";
+import { startStack } from "../../scripts/stack.ts";
 import { ScoreReporter } from "./score.ts";
 
 const [target, ...areas] = process.argv.slice(2);
 if (!target) {
-  console.error("Usage: pnpm contract <url | openai | fake> [area...]");
+  console.error("Usage: pnpm contract <url | local | fake | openai> [area...]");
   process.exit(2);
 }
 
@@ -26,6 +28,13 @@ if (target === "openai") {
   await run(`http://127.0.0.1:${port}`, ["gateway"], { CONTRACT_KEY: key });
   server.close();
   server.closeAllConnections();
+} else if (target === "local") {
+  // Everything in this repo, with the fake LLM and a database that is deleted afterwards.
+  const database = await createTestDatabase();
+  const stack = await startStack(database.db);
+  await run(stack.url, areas);
+  await stack.close();
+  await database.drop();
 } else {
   await run(target.replace(/\/+$/, "").replace(/\/v1$/, ""), areas);
 }

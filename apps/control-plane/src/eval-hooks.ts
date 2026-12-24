@@ -1,4 +1,5 @@
 import { createTeam, type Database } from "@tomato/db";
+import { readAnyBodyAsJson } from "@tomato/shared/json-body";
 import { providers } from "@tomato/shared/providers";
 import type { FastifyPluginCallback } from "fastify";
 import { prettifyError, z } from "zod";
@@ -23,12 +24,7 @@ const teamSettings = z
 
 /** Lets an outside test create its own teams. Anyone can call these, so they can be switched off. */
 export const evalHooks: FastifyPluginCallback<{ db: Database }> = (app, { db }, done) => {
-  // Callers may send no body at all, or JSON labelled as something else, as `curl -d` does.
-  const parseJson = app.getDefaultJsonParser("error", "error");
-  app.removeAllContentTypeParsers();
-  app.addContentTypeParser("*", { parseAs: "string" }, (request, body: string, done) =>
-    body === "" ? done(null) : parseJson(request, body, done),
-  );
+  readAnyBodyAsJson(app);
 
   app.post("/api/eval/team", async (request) => {
     const { success, data: settings, error } = teamSettings.safeParse(request.body);

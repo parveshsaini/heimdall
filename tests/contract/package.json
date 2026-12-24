@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "devDependencies": {
+    "@tomato/db": "workspace:*",
     "openai": "^7.82.1"
   }
 }

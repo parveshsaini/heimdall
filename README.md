@@ -2,21 +2,38 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction. So far this repo has a fake LLM, the contract tests that the gateway must pass, and a control plane that creates teams and their API keys. The gateway itself comes next.
+**Status:** under construction. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses a fake LLM for now. Real providers, fallback, limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
 
-## Run the checks
+## Try it
 
 You need Git, [Docker](https://docs.docker.com/get-started/get-docker/) and [pnpm](https://pnpm.io/installation) 11. pnpm downloads the right Node version for this project by itself.
 
 ```sh
 pnpm install
 docker compose up --detach --wait
+cp .env.example .env
+pnpm dev
+```
+
+This runs every service on http://localhost:3000, with a fake LLM that repeats what it is told. In another terminal, create a team and use its key:
+
+```sh
+curl -X POST localhost:3000/api/eval/team
+curl localhost:3000/v1/chat/completions -H "Authorization: Bearer <api_key>" \
+  -d '{"model": "auto", "stream": true, "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+The official OpenAI libraries work too. Set the base URL to `http://localhost:3000/v1`. The key is shown only once, because we store just its hash.
+
+## Run the checks
+
+```sh
 pnpm check
 ```
 
 Docker runs Postgres on port 5440. Each test file that needs it creates its own database there and deletes it afterwards, so your data is safe.
 
-`pnpm check` runs these five at the same time. CI runs the same command on every pull request.
+`pnpm check` runs these six at the same time. CI runs the same command on every pull request.
 
 | Command | Checks |
 |---|---|
@@ -24,7 +41,8 @@ Docker runs Postgres on port 5440. Each test file that needs it creates its own 
 | `pnpm types` | Types |
 | `pnpm secrets` | No file contains a key or password |
 | `pnpm test` | Unit tests, and tests against the real Postgres |
-| `pnpm contract:fake` | The compatibility tests below, against the fake LLM |
+| `pnpm contract:fake` | The compatibility tests below, against the fake LLM alone |
+| `pnpm contract:local` | The contract tests for what is built so far, against every service together |
 
 `pnpm fix` corrects formatting for you.
 
@@ -40,39 +58,23 @@ pnpm contract https://your-gateway.example.com
 
 Add area names to run only those, such as `pnpm contract <url> routing limits`. The areas are the `*.contract.ts` files in [tests/contract](tests/contract). A full run sends about 240 short requests and takes a little over a minute, because one test waits for a rate limit to clear.
 
-`pnpm contract openai` runs the compatibility tests against OpenAI's own API, to check the tests themselves. It needs `OPENAI_API_KEY` in `.env`, and costs a little money.
+`pnpm contract local` starts every service with the fake LLM and an empty database, and tests that. `pnpm contract openai` runs the compatibility tests against OpenAI's own API, to check the tests themselves. It needs `OPENAI_API_KEY` in `.env`, and costs a little money.
 
-## Run the control plane
+## Run one service alone
 
-It creates teams and API keys. For now it has only the two endpoints that let an outside test set itself up. Copy `.env.example` to `.env` first, then:
+`pnpm dev` runs these together. To work on one, start it with `pnpm --filter @tomato/<name> start`. Set `PORT` to use another port.
 
-```sh
-pnpm --filter @tomato/db migrate
-pnpm --filter @tomato/control-plane start
-```
+| Name | Port | What it does |
+|---|---|---|
+| `gateway` | 4000 | Answers `/v1/chat/completions`. `/health` says whether it is running |
+| `control-plane` | 4001 | Creates teams and API keys. For now, only through the two test endpoints |
+| `mock-provider` | 4010 | The fake LLM. It speaks OpenAI's format, costs nothing, and repeats what it was sent |
 
-It listens on port 4001, unless `PORT` says otherwise.
+**Test endpoints:** `/api/eval/team` and `/api/eval/providers` need no login, so they return a 404 unless `EVAL_HOOKS_ENABLED` is `true`. Every setting of a team is optional. Without one there is no limit, while `0` allows nothing.
 
-```sh
-curl -X POST localhost:4001/api/eval/team -d '{"rpm": 60, "budget_inr": 100}'
-curl localhost:4001/api/eval/providers
-```
+**Failures on demand:** a marker in the message makes the fake LLM fail, such as `[mock 500]`, `[mock hang]` or `[mock drop-midway]`. [outcome.ts](apps/mock-provider/src/outcome.ts) lists them all.
 
-Every setting is optional. Without one there is no limit, while `0` allows nothing. The key is shown once, because only its hash is stored.
-
-These two need no login, so they return a 404 unless `EVAL_HOOKS_ENABLED` is `true`.
-
-**To change a table,** edit [schema.ts](packages/db/src/schema.ts), then run `pnpm --filter @tomato/db generate` and commit the migration it writes.
-
-## Run the fake LLM
-
-It speaks OpenAI's format, costs nothing, and repeats what it was sent. A marker in the message makes it fail, such as `[mock 500]`, `[mock hang]` or `[mock drop-midway]`. [outcome.ts](apps/mock-provider/src/outcome.ts) lists them all.
-
-```sh
-MOCK_API_KEY=any-value pnpm --filter @tomato/mock-provider start
-```
-
-It listens on port 4010, unless `PORT` says otherwise.
+**Changing a table:** edit [schema.ts](packages/db/src/schema.ts), run `pnpm --filter @tomato/db generate`, and commit the migration it writes. `pnpm --filter @tomato/db migrate` applies it, and so does `pnpm dev`.
 
 ## Why it is built this way
 

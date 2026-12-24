@@ -10,6 +10,7 @@ A contract test knows only a URL. It can't see our code, database or logs, so it
 ```sh
 pnpm contract http://localhost:3000           # every area, with a score for each
 pnpm contract http://localhost:3000 limits    # one area
+pnpm contract local                           # this repo, with the fake LLM. Add areas here too
 pnpm contract fake                            # compatibility tests against the fake LLM
 pnpm contract openai                          # the same tests against OpenAI's API. Costs money
 ```

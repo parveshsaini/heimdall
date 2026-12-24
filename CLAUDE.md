@@ -10,8 +10,9 @@ The platform is being built in small pull requests. Look in `apps/` and `package
 |---|---|
 | `pnpm install` | Install everything, including the pinned Node version, and turn on the Git hook |
 | `docker compose up --detach --wait` | Start Postgres, which the tests need |
+| `pnpm dev` | Run every service on http://localhost:3000, with the fake LLM |
 | `pnpm check` | Lint, types, secret scan and tests. CI runs the same command |
-| `pnpm contract <url>` | Test any deployment from outside and print a score per area. Not part of `pnpm check` |
+| `pnpm contract <url>` | Test any deployment from outside and print a score per area. `local` instead of a URL tests this repo |
 | `pnpm fix` | Correct formatting |
 | `pnpm vitest run <path>` | Run one test file |
 
@@ -24,12 +25,13 @@ apps/       services that run separately: gateway, control-plane, admin-ui,
             trace-worker, eval-runner, embedder, refund-agent, mock-provider
 packages/   code shared by the apps: db, shared, guardrails
 tests/      contract (calls any URL), load, repo (checks on the repo itself)
+scripts/    dev and the local stack: every service in one process
 docs/       public documentation, including the decision log
 deploy/     production setup
 ```
 
 - Packages are named `@tomato/<folder>`.
-- An app never imports from another app. Shared code goes in `packages/`.
+- An app never imports from another app. Shared code goes in `packages/`. Two exceptions: tests may use the fake LLM, and `scripts/` runs the apps together.
 - `refund-agent` imports nothing from `packages/`. It is a customer of the gateway, so it knows only a URL and an API key.
 
 ## API contract
@@ -56,6 +58,7 @@ External tests depend on these exact shapes. Don't change them.
 
 - Node runs the TypeScript directly, so no enums, namespaces or parameter properties. Relative imports end in `.ts`.
 - Validate everything from outside: requests, settings and provider replies.
+- Never log an error that may quote a message, such as a JSON error. It could hold personal data.
 - Keep logic apart from network and database code, so it can be tested without either.
 - Write the smallest thing that works. No options or layers for needs that don't exist yet.
 

@@ -5,8 +5,13 @@ import pg from "pg";
 
 export type Database = ReturnType<typeof connect>;
 
-export function connect(url: string) {
-  const pool = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 5_000 });
+/** Gives up on a connection or a query after `timeLimit` milliseconds, so no request can hang. */
+export function connect(url: string, timeLimit = 5_000) {
+  const pool = new pg.Pool({
+    connectionString: url,
+    connectionTimeoutMillis: timeLimit,
+    query_timeout: timeLimit,
+  });
   // Without this, a Postgres restart would crash us. The pool replaces lost connections itself.
   pool.on("error", (error) => console.error("Lost an idle Postgres connection:", error.message));
   return drizzle({ client: pool });
