@@ -3,7 +3,10 @@
 .env.*
 !.env.example
 
-# Private notes
+# Local development files: personal notes, instructions and settings.
 /temp/
+CLAUDE.local.md
+/.claude/settings.local.json
+/.claude/skills/local-*/
 
 node_modules/

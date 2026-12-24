@@ -1,0 +1,77 @@
+# Heimdall
+
+An OpenAI-compatible LLM gateway for the 40 product teams at Tomato, and a refund agent that runs on it. It routes requests between LLM providers, falls back when one fails, and handles caching, guardrails, budgets, prompt versions, evals and tracing.
+
+The platform is being built in small pull requests. Look in `apps/` and `packages/` to see what exists, because the layout below is the target.
+
+## Commands
+
+| Command | Use |
+|---|---|
+| `pnpm install` | Install everything, including the pinned Node version, and turn on the Git hook |
+| `pnpm check` | Lint, types, secret scan and tests. CI runs the same command |
+| `pnpm fix` | Correct formatting |
+| `pnpm vitest run <path>` | Run one test file |
+
+Run scripts through `pnpm`, not plain `node`, so they use the pinned Node version.
+
+## Layout
+
+```text
+apps/       services that run separately: gateway, control-plane, admin-ui,
+            trace-worker, eval-runner, embedder, refund-agent, mock-provider
+packages/   code shared by the apps: db, shared, guardrails
+tests/      contract (calls any URL), load, repo (checks on the repo itself)
+docs/       public documentation, including the decision log
+deploy/     production setup
+```
+
+- Packages are named `@heimdall/<folder>`.
+- An app never imports from another app. Shared code goes in `packages/`.
+- `refund-agent` imports nothing from `packages/`. It is a customer of the gateway, so it knows only a URL and an API key.
+
+## API contract
+
+External tests depend on these exact shapes. Don't change them.
+
+- `POST /v1/chat/completions`: OpenAI-compatible, with `stream: true` and tools. The key goes in `Authorization: Bearer`.
+- Header `X-Tomato-Chaos: fail-provider=<name>`: treat that provider as failing for this request. The header keeps the company's name.
+- `POST /api/eval/team` with optional `rpm`, `budget_inr` and `blocked_topics`: returns `{"api_key"}`.
+- `GET /api/eval/providers`: returns `{"providers": [...]}`, the names the chaos header accepts.
+- An unknown model name, such as `auto`, is routed by the team's policy. It is never a 404.
+
+## Rules that are easy to break
+
+- **Hot path:** a request never waits for a Postgres write. Traces and spend go through a Redis queue.
+- **Zero is a value:** `budget_inr: 0` and `rpm: 0` mean nothing is allowed. Only `null` or missing means no limit.
+- **Money** is stored in whole micro-rupees, never decimals.
+- **Personal data** is redacted before it reaches a provider, a log or a table. If redaction fails, the request stops.
+- **Streams:** once the first content is sent, never switch provider. End with an error event instead.
+- **Our own 429s** carry `x-should-retry: false`. Otherwise the OpenAI SDK retries them and hides the limit.
+- **Circuit breaker:** an open breaker moves a provider to the end of the list. It never fails a request by itself.
+
+## Code
+
+- Node runs the TypeScript directly, so no enums, namespaces or parameter properties. Relative imports end in `.ts`.
+- Validate everything from outside: requests, settings and provider replies.
+- Keep logic apart from network and database code, so it can be tested without either.
+- Write the smallest thing that works. No options or layers for needs that don't exist yet.
+
+## Git
+
+- Branches: `<type>/<short-topic>`, such as `feat/provider-fallback`.
+- Commits and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org): `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `ci` or `chore`, with an optional scope. Write `feat(gateway): stream tool calls`, not `Added streaming`.
+- One topic per pull request. Never push to `main` directly.
+- Never commit a key, even a fake one. Build fake keys at run time, as in `tests/repo/secrets.test.ts`.
+
+## Documentation
+
+- Add a line to [docs/decisions.md](docs/decisions.md) for any choice a reviewer might question.
+- Update the README when a command or setup step changes.
+
+## Skills
+
+Workflows in `.claude/skills/`. Agents that don't load skills can read them as plain files.
+
+- `implement-change`: from a requirement to tested code
+- `open-pull-request`: from finished work to a pull request ready for review

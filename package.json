@@ -1,0 +1,29 @@
+{
+  "name": "heimdall",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.29.1",
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^24.0.0",
+      "onFail": "download"
+    }
+  },
+  "scripts": {
+    "check": "pnpm run --no-bail \"/^(lint|types|secrets|test)$/\"",
+    "lint": "biome check --error-on-warnings",
+    "types": "tsc",
+    "secrets": "secretlint --secretlintignore .gitignore \"**/*\"",
+    "test": "vitest run",
+    "fix": "biome check --write",
+    "prepare": "git config core.hooksPath .githooks || exit 0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/node": "^24.19.5",
+    "secretlint": "^15.1.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
