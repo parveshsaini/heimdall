@@ -9,6 +9,8 @@
     "module": "nodenext",
     "target": "esnext",
     "types": ["node"],
+    // Drizzle's own type files have errors under TypeScript 7. Our code is still checked.
+    "skipLibCheck": true,
 
     "strict": true,
     "noUncheckedIndexedAccess": true,

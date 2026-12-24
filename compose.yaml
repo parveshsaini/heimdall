@@ -1,0 +1,21 @@
+# The database for development and tests.
+name: heimdall
+
+services:
+  postgres:
+    # Includes pgvector. Sorting rules come from the operating system, so that is pinned too.
+    image: pgvector/pgvector:1.0.0-pg17-trixie
+    environment:
+      POSTGRES_DB: heimdall
+      # No password, so there is none to commit. Only this computer can reach the port.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports: ["127.0.0.1:5440:5432"]
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      # Over TCP, because the temporary server used during setup answers only on its socket.
+      test: pg_isready --host 127.0.0.1 --username postgres
+      interval: 1s
+      retries: 30
+
+volumes:
+  postgres:
