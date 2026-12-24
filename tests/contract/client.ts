@@ -175,6 +175,8 @@ async function readStream(response: Response): Promise<Answer> {
   const finishReasons = choices.map((choice) => choice.finish_reason).filter(Boolean);
   expect(finishReasons, "exactly one chunk gives the finish reason").toHaveLength(1);
   expect(choices[0]?.delta.role).toBe("assistant");
+  // Some clients join the texts of all chunks, so a second role would give "assistantassistant".
+  for (const { delta } of choices.slice(1)) expect(delta.role ?? null).toBeNull();
 
   const toolCalls: Answer["toolCalls"] = [];
   for (const part of choices.flatMap((choice) => choice.delta.tool_calls ?? [])) {
