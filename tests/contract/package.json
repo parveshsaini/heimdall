@@ -4,6 +4,7 @@
   "type": "module",
   "devDependencies": {
     "@tomato/db": "workspace:*",
+    "@tomato/shared": "workspace:*",
     "openai": "^7.82.1"
   }
 }

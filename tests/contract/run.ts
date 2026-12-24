@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { parseArgs } from "node:util";
 import { createTestDatabase } from "@tomato/db/testing";
+import { createTestQueue } from "@tomato/shared/testing";
 import { startVitest } from "vitest/node";
 import { realProviders } from "../../apps/gateway/src/providers.ts";
 import { createMockProvider } from "../../apps/mock-provider/src/server.ts";
@@ -37,11 +38,11 @@ if (target === "openai") {
 } else if (target === "local" || target === "real") {
   // Everything in this repo, with a database that is deleted afterwards. "real" costs money.
   const providers = target === "real" ? realProviders(process.env) : undefined;
-  const database = await createTestDatabase();
-  const stack = await startStack(database.db, { providers });
+  const [database, queue] = await Promise.all([createTestDatabase(), createTestQueue()]);
+  const stack = await startStack(database.db, { queue: queue.address, providers });
   await run(stack.url, areas);
   await stack.close();
-  await database.drop();
+  await Promise.all([database.drop(), queue.drop()]);
 } else {
   await run(target.replace(/\/+$/, "").replace(/\/v1$/, ""), areas);
 }
