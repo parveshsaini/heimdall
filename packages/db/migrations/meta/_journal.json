@@ -8,6 +8,13 @@
       "when": 1798097673146,
       "tag": "0000_create-teams-and-keys",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798115860609,
+      "tag": "0001_create-traces",
+      "breakpoints": true
     }
   ]
 }

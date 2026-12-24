@@ -1,4 +1,4 @@
-# The database for development and tests.
+# Postgres and Redis for development and tests.
 name: tomato
 
 services:
@@ -14,6 +14,14 @@ services:
     healthcheck:
       # Over TCP, because the temporary server used during setup answers only on its socket.
       test: pg_isready --host 127.0.0.1 --username postgres
+      interval: 1s
+      retries: 30
+
+  redis:
+    image: redis:8.12.2-alpine
+    ports: ["127.0.0.1:6390:6379"]
+    healthcheck:
+      test: redis-cli ping
       interval: 1s
       retries: 30
 

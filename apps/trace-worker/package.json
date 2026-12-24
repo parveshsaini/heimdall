@@ -1,0 +1,14 @@
+{
+  "name": "@tomato/trace-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=../../.env src/main.ts"
+  },
+  "dependencies": {
+    "@redis/client": "^6.4.0",
+    "@tomato/db": "workspace:*",
+    "@tomato/shared": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}
