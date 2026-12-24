@@ -26,3 +26,11 @@ One line for each choice someone might question. Newest last.
 | When the caller leaves, the provider call is cancelled | Letting it finish | We would pay for text that nobody reads |
 | Every request looks its key up in Postgres | Keeping keys in memory | About 1 ms, and a new key works at once. We add a copy in memory when measurements ask for it |
 | The health check doesn't test Postgres or the provider | Reporting both | Restarting the gateway repairs neither, and would cut off the streams that still work |
+| One server with Docker Compose | Kubernetes, or a managed platform | One machine carries the expected load, and a release is one short script |
+| One image that holds every service | An image for each | They share almost all their code. One build, one version number, one thing to roll back |
+| CI starts the image with the server's own Compose file and Caddy settings | Testing the code alone | Most deployment faults are in what surrounds the code, and this finds them before the server does |
+| Each service keeps its own port, even in its own container | Port 3000 for all of them | Docker gives a stopped container's address to the next one. With equal ports, a failed release left Caddy sending control plane requests to the fake LLM |
+| Caddy in front | Nginx with a separate certificate tool | It gets and renews HTTPS certificates by itself, and passes streams on without extra settings |
+| The key GitHub deploys with can only release commits on `main` | A normal login to the server | If it is stolen, the thief can choose between versions we merged, and nothing else |
+| If the contract tests fail on the live site, the version before comes back | A warning | The site is broken for minutes, not until someone looks |
+| During a release, new requests wait while open streams finish, for up to a minute | Cutting the streams, or refusing requests | Callers see a delay instead of an error. A second gateway will remove the delay |
