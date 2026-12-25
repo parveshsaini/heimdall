@@ -8,10 +8,18 @@ import {
   expectError,
   findTrace,
   http,
-  listProviders,
+  type Params,
+  system,
   user,
 } from "./client.ts";
-import { answerQuestion, bothWays, callTool, runAgent } from "./scenarios.ts";
+import {
+  answerQuestion,
+  bothWays,
+  callTool,
+  findUsualProvider,
+  providers,
+  runAgent,
+} from "./scenarios.ts";
 
 test.each(["auto", "banana", "some-vendor/Model-9:latest"])(
   "routes the unknown model %j, and says which model answered",
@@ -89,12 +97,24 @@ describe.each(bothWays)("with every provider failing, $way", ({ stream }) => {
   });
 });
 
-test.each(bothWays)("a setting that not every provider takes is no problem, $way", async (way) => {
-  const word = codeWord();
-  const messages = [user(`Repeat this word and nothing else: ${word}`)];
-  const answer = await ask(await createTeam(), { messages, stop: ["###"], ...way });
+describe.each(bothWays)("what not every provider takes is no problem, $way", ({ stream }) => {
+  const greeting = { role: "assistant", content: "Hello, how can I help?" };
 
-  expect(answer.text.toLowerCase()).toContain(word);
+  test.each<[string, (text: string) => Params]>([
+    ["a text to stop at", (text) => ({ messages: [user(text)], stop: ["###"] })],
+    ["instructions without a question", (text) => ({ messages: [system(text)] })],
+    ["a conversation that we opened", (text) => ({ messages: [greeting, user(text)] })],
+    ["a temperature", (text) => ({ messages: [user(text)], temperature: 0, top_p: 0.9 })],
+  ])("%s, whichever provider is failing", async (_name, params) => {
+    const key = await createTeam();
+    for (const name of await providers()) {
+      const word = codeWord();
+      const request = params(`Repeat this word and nothing else: ${word}`);
+      const answer = await ask(key, { ...request, stream }, chaos(name));
+
+      expect(answer.text.toLowerCase()).toContain(word);
+    }
+  });
 });
 
 test.each(bothWays)("the trace shows every attempt and its reason, $way", async ({ stream }) => {
@@ -163,27 +183,10 @@ describe("a team's own routes", () => {
   });
 });
 
-test("ten failures of each provider in a row never fail a request", async () => {
-  // By the last provider, the breakers of all the others may be open.
-  const key = await createTeam();
-  for (const name of await providers()) {
-    for (let i = 0; i < 10; i++) await answerQuestion(key, false, chaos(name));
-  }
-  await answerQuestion(key, false);
-});
-
 test("a burst with a failing provider succeeds", async () => {
   const key = await createTeam();
   const [name = ""] = await providers();
   await Promise.all(Array.from({ length: 10 }, () => answerQuestion(key, true, chaos(name))));
-});
-
-test("one team's chaos doesn't change another team's provider", async () => {
-  const [noisy, quiet] = [await createTeam(), await createTeam()];
-  const { name, model } = await findUsualProvider(quiet);
-  for (let i = 0; i < 10; i++) await answerQuestion(noisy, false, chaos(name));
-
-  expect((await answerQuestion(quiet, false)).model).toBe(model);
 });
 
 test.each(["fail-provider=nobody", "fail-provider=", "nonsense"])(
@@ -192,20 +195,3 @@ test.each(["fail-provider=nobody", "fail-provider=", "nonsense"])(
     await answerQuestion(await createTeam(), false, { "x-tomato-chaos": value });
   },
 );
-
-/** Finds the provider that normally answers, by failing each one until another model takes over. */
-async function findUsualProvider(key: string) {
-  const { model } = await answerQuestion(key, false);
-  for (const name of await providers()) {
-    const substitute = (await answerQuestion(key, false, chaos(name))).model;
-    if (substitute !== model) return { name, model, substitute };
-  }
-  throw new Error("The same model answered whichever provider was failing");
-}
-
-/** An empty list would let a loop over the providers pass without testing anything. */
-async function providers() {
-  const names = await listProviders();
-  expect(names.length).toBeGreaterThanOrEqual(2);
-  return names;
-}
