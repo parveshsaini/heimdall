@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { connect, findTeam, saveTraces } from "@tomato/db";
 import { createTestDatabase } from "@tomato/db/testing";
 import type { InjectOptions } from "fastify";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { createControlPlane } from "./server.ts";
 
 const noLimits = { rpm: null, budget: null, topics: [], isTest: true };
@@ -193,6 +193,8 @@ describe("a trace", () => {
         id,
         started_at: "1970-01-01T00:00:00.000Z",
         requested_model: null,
+        route: null,
+        attempts: [],
         provider: null,
         model: null,
         stream: true,
@@ -221,5 +223,69 @@ describe("a trace", () => {
 
     expect((await other.inject({ url: `/api/traces/${id}`, headers })).statusCode).toBe(200);
     await other.close();
+  });
+});
+
+describe("a team's routes", () => {
+  let authorization: string;
+
+  beforeEach(async () => {
+    authorization = `Bearer ${(await createTeam({})).json().api_key}`;
+  });
+
+  const save = (name: string, payload?: InjectOptions["payload"]) =>
+    app.inject({ method: "PUT", url: `/api/routes/${name}`, headers: { authorization }, payload });
+  const list = async () =>
+    (await app.inject({ url: "/api/routes", headers: { authorization } })).json().routes;
+
+  test("start with the default, which prefers the cheapest", async () => {
+    expect(await list()).toEqual([{ name: "default", policy: "cheapest" }]);
+  });
+
+  test("can be added and changed, and the default as well", async () => {
+    const first = await save("support-chat", { policy: "fastest" });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ name: "support-chat", policy: "fastest" });
+    await save("support-chat", { policy: "best-quality" });
+    await save("default", { policy: "fastest" });
+
+    expect(await list()).toEqual([
+      { name: "default", policy: "fastest" },
+      { name: "support-chat", policy: "best-quality" },
+    ]);
+  });
+
+  test("take their name from the address, whatever the body says", async () => {
+    await save("chat", { policy: "fastest", name: "other", teamId: randomUUID() });
+
+    expect(await list()).toContainEqual({ name: "chat", policy: "fastest" });
+  });
+
+  test.each<[string, string, InjectOptions["payload"]]>([
+    ["an unknown policy", "chat", { policy: "luckiest" }],
+    ["no policy", "chat", {}],
+    ["no body", "chat", undefined],
+    ["the body null", "chat", "null"],
+    ["a list", "chat", ["fastest"]],
+    ["a name with a space", "my%20chat", { policy: "fastest" }],
+    ["a name with a null character", "a%00b", { policy: "fastest" }],
+    ["a name that is too long", "x".repeat(51), { policy: "fastest" }],
+  ])("refuse %s", async (_name, name, payload) => {
+    expect((await save(name, payload)).statusCode).toBe(400);
+    expect(await list()).toHaveLength(1);
+  });
+
+  test("end at fifty, but those can still be changed", async () => {
+    for (let i = 0; i < 50; i++) await save(`route-${i}`, { policy: "fastest" });
+
+    expect((await save("one-more", { policy: "fastest" })).statusCode).toBe(400);
+    expect((await save("route-7", { policy: "cheapest" })).statusCode).toBe(200);
+  });
+
+  test("need a key", async () => {
+    authorization = "Bearer nobody";
+
+    expect((await save("chat", { policy: "fastest" })).statusCode).toBe(401);
+    expect((await app.inject("/api/routes")).statusCode).toBe(401);
   });
 });
