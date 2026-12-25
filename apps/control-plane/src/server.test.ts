@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { connect, findTeam, saveTraces } from "@tomato/db";
+import { connect, findTeam, saveSpend, createTeam as saveTeam, saveTraces } from "@tomato/db";
 import { createTestDatabase } from "@tomato/db/testing";
+import { startOfMonth } from "@tomato/shared/period";
 import type { InjectOptions } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { createControlPlane } from "./server.ts";
@@ -204,9 +205,35 @@ describe("a trace", () => {
         first_token_ms: null,
         prompt_tokens: null,
         completion_tokens: null,
+        cost_inr: null,
       });
     },
   );
+
+  test("shows in rupees what each attempt cost, and marks an estimate", async () => {
+    const id = randomUUID();
+    const team = await findTeam(database.db, key);
+    const attempt = { provider: "openai", model: "gpt-6-luna", reason: "cheapest", durationMs: 7 };
+    await saveTraces(database.db, [
+      {
+        ...{ id, teamId: team?.id, startedAt: new Date(), status: 200, durationMs: 9 },
+        attempts: [
+          { ...attempt, error: "openai broke off its answer", costMicroInr: 250, estimated: true },
+          { ...attempt, reason: "retry", costMicroInr: 856 },
+          { ...attempt, reason: "from before costs were recorded" },
+        ],
+        costMicroInr: 1106,
+      },
+    ]);
+    const { cost_inr, attempts } = (await lookUp(id)).json();
+
+    expect(cost_inr).toBe(0.001106);
+    expect(attempts).toMatchObject([
+      { error: "openai broke off its answer", cost_inr: 0.00025, cost_estimated: true },
+      { error: null, cost_inr: 0.000856, cost_estimated: false },
+      { cost_inr: null, cost_estimated: false },
+    ]);
+  });
 
   test("without a team can't be seen by anyone", async () => {
     const id = randomUUID();
@@ -287,5 +314,53 @@ describe("a team's routes", () => {
 
     expect((await save("chat", { policy: "fastest" })).statusCode).toBe(401);
     expect((await app.inject("/api/routes")).statusCode).toBe(401);
+  });
+});
+
+describe("a team's usage", () => {
+  const month = startOfMonth(new Date());
+  const lookUp = async (key: string, target = app) =>
+    target.inject({ url: "/api/usage", headers: { authorization: `Bearer ${key}` } });
+
+  async function spend(key: string, costMicroInr: number, startedAt = month) {
+    const teamId = (await findTeam(database.db, key))?.id ?? "";
+    await saveSpend(database.db, [
+      {
+        ...{ requestId: randomUUID(), attempt: 1, teamId, startedAt, provider: "openai" },
+        ...{ model: "gpt-6-luna", inputTokens: 17, cachedTokens: 8, cacheWriteTokens: 0 },
+        ...{ outputTokens: 15, estimated: false, usdToInr: 93, costMicroInr },
+      },
+    ]);
+  }
+
+  test("starts at zero, without a budget", async () => {
+    const response = await lookUp((await createTeam({})).json().api_key);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      since: month.toISOString(),
+      ...{ spent_inr: 0, budget_inr: null, tokens: 0, budget_tokens: null },
+    });
+  });
+
+  test("adds up this month, and shows the budgets, which can be zero", async () => {
+    const key = await saveTeam(database.db, { budgetMicroInr: 2_500_000, budgetTokens: 0 });
+    await spend(key, 856);
+    await spend(key, 1_000_000);
+    await spend(key, 7, new Date(month.getTime() - 1));
+    await spend(await saveTeam(database.db, {}), 9);
+
+    expect((await lookUp(key)).json()).toMatchObject({
+      ...{ spent_inr: 1.000856, budget_inr: 2.5, tokens: 64, budget_tokens: 0 },
+    });
+  });
+
+  test("needs a key, and can be seen when the test endpoints are off", async () => {
+    const other = createControlPlane({ db: database.db, evalHooksEnabled: false });
+
+    expect((await app.inject("/api/usage")).statusCode).toBe(401);
+    expect((await lookUp("nobody")).statusCode).toBe(401);
+    expect((await lookUp(await saveTeam(database.db, {}), other)).statusCode).toBe(200);
+    await other.close();
   });
 });

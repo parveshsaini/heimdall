@@ -1,10 +1,9 @@
 import { createTeam, type Database } from "@tomato/db";
 import { readAnyBodyAsJson } from "@tomato/shared/json-body";
+import { toMicros } from "@tomato/shared/money";
 import { providers } from "@tomato/shared/providers";
 import type { FastifyPluginCallback } from "fastify";
 import { prettifyError, z } from "zod";
-
-const microsPerRupee = 1_000_000;
 
 const topic = z
   .string()
@@ -34,7 +33,7 @@ export const evalHooks: FastifyPluginCallback<{ db: Database }> = (app, { db }, 
     const key = await createTeam(db, {
       isTest: true,
       requestsPerMinute: settings?.rpm,
-      budgetMicroInr: budget === null ? null : Math.round(budget * microsPerRupee),
+      budgetMicroInr: budget === null ? null : toMicros(budget),
       blockedTopics: settings?.blocked_topics ?? [],
     });
     return { api_key: key };

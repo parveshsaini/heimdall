@@ -1,4 +1,5 @@
 import { type Database, findTrace } from "@tomato/db";
+import { toRupees } from "@tomato/shared/money";
 import type { FastifyPluginCallback } from "fastify";
 import { z } from "zod";
 import { refusal, requireTeam } from "./team.ts";
@@ -19,12 +20,14 @@ export const traces: FastifyPluginCallback<{ db: Database }> = (app, { db }, don
       started_at: trace.startedAt,
       requested_model: trace.requestedModel,
       route: trace.route,
-      attempts: (trace.attempts ?? []).map(({ provider, model, reason, error, durationMs }) => ({
-        provider,
-        model,
-        reason,
-        error: error ?? null,
-        duration_ms: durationMs,
+      attempts: (trace.attempts ?? []).map((attempt) => ({
+        provider: attempt.provider,
+        model: attempt.model,
+        reason: attempt.reason,
+        error: attempt.error ?? null,
+        duration_ms: attempt.durationMs,
+        cost_inr: inRupees(attempt.costMicroInr),
+        cost_estimated: attempt.estimated ?? false,
       })),
       provider: trace.provider,
       model: trace.model,
@@ -35,7 +38,11 @@ export const traces: FastifyPluginCallback<{ db: Database }> = (app, { db }, don
       first_token_ms: trace.firstTokenMs,
       prompt_tokens: trace.promptTokens,
       completion_tokens: trace.completionTokens,
+      cost_inr: inRupees(trace.costMicroInr),
     };
   });
   done();
 };
+
+/** Zero is a cost. Only a missing one is unknown. */
+const inRupees = (micros?: number | null) => (micros == null ? null : toRupees(micros));

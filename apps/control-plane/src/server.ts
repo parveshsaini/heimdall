@@ -3,6 +3,7 @@ import fastify, { type FastifyError } from "fastify";
 import { evalHooks } from "./eval-hooks.ts";
 import { routes } from "./routes.ts";
 import { traces } from "./traces.ts";
+import { usage } from "./usage.ts";
 
 type Options = {
   db: Database;
@@ -26,6 +27,7 @@ export function createControlPlane({ db, evalHooksEnabled, logger = false }: Opt
 
   app.register(traces, { db });
   app.register(routes, { db });
+  app.register(usage, { db });
   if (evalHooksEnabled) app.register(evalHooks, { db });
   return app;
 }
