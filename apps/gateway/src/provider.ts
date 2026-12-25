@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ChatRequest } from "./chat-request.ts";
 import { readClaude, toClaude } from "./claude.ts";
+import type { Meter } from "./cost.ts";
 import { ApiError, ProviderError } from "./errors.ts";
 import { readEvents } from "./events.ts";
 
@@ -14,11 +15,14 @@ export type Provider = {
   format: "openai" | "claude";
 };
 
-// Loose, because the details inside decide the price.
+// Loose, so that callers see whatever else a provider counts.
 const usage = z.looseObject({
   prompt_tokens: z.int(),
   completion_tokens: z.int(),
   total_tokens: z.int(),
+  prompt_tokens_details: z
+    .looseObject({ cached_tokens: z.int().nullish(), cache_write_tokens: z.int().nullish() })
+    .nullish(),
 });
 
 const finishReason = z
@@ -112,12 +116,13 @@ export async function join(chunks: AsyncIterable<Chunk>) {
 
 /**
  * Gets the answer in pieces, as OpenAI would send them whichever provider answers. It throws if the
- * answer breaks off before its end.
+ * answer breaks off before its end. The meter shows at any moment what we have to pay for.
  */
 export async function* stream(
   provider: Provider,
   request: ChatRequest,
   limits: Limits,
+  meter: Meter,
 ): AsyncGenerator<Chunk> {
   const tooLong = new AbortController();
   // Also runs while a slow caller keeps us from reading on, so one who stalls can't hold us forever.
@@ -127,10 +132,10 @@ export async function* stream(
   let started = false;
   let finished = false;
   let toolCalls = 0;
-  let counts: Chunk["usage"];
   try {
     const signal = AbortSignal.any([limits.caller, tooLong.signal]);
     const response = await send(provider, request, signal);
+    meter.accepted = true;
     if (!response.body) throw new ProviderError("sent no body");
     const read = provider.format === "claude" ? readClaude() : (data: unknown) => data;
     // Read past [DONE] to the very end. Otherwise the connection can't be used again.
@@ -139,11 +144,12 @@ export async function* stream(
       if (data === "[DONE]") continue;
       const event = chunk.parse(read(JSON.parse(data)));
       // Gemini counts up in every piece, and OpenAI sends the counts once.
-      counts = event.usage ?? counts;
+      meter.counts = event.usage ?? meter.counts;
       const [choice] = event.choices;
       if (!choice) continue;
 
       const { delta } = choice;
+      meter.received += lengthOf(delta);
       // Gemini repeats the role. A client that joins the pieces would get "assistantassistant".
       if (started) delete delta.role;
       for (const call of delta.tool_calls ?? []) call.index ??= toolCalls++;
@@ -163,12 +169,21 @@ export async function* stream(
       yield piece;
     }
     if (!finished) throw new ProviderError("broke off its answer", { mayPass: true });
-    if (counts) yield { choices: [], usage: counts };
+    meter.complete = true;
+    if (meter.counts) yield { choices: [], usage: meter.counts };
   } catch (error) {
     throw explain(error, provider, limits.caller, tooLong.signal);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The bytes that the model wrote, without the JSON around them. */
+function lengthOf({ content, refusal, tool_calls = [] }: Chunk["choices"][number]["delta"]) {
+  const calls = tool_calls.map(
+    ({ function: call }) => `${call?.name ?? ""}${call?.arguments ?? ""}`,
+  );
+  return Buffer.byteLength([content, refusal, ...calls].join(""));
 }
 
 async function send(provider: Provider, request: ChatRequest, signal: AbortSignal) {

@@ -6,10 +6,12 @@ import type { Database } from "@tomato/db";
 import { openTraceQueue, type QueueAddress } from "@tomato/shared/trace-queue";
 import { createControlPlane } from "../apps/control-plane/src/server.ts";
 import { openBreakers } from "../apps/gateway/src/breaker.ts";
+import { openLimits } from "../apps/gateway/src/limits.ts";
 import { fakeProviders, type RankedProvider } from "../apps/gateway/src/providers.ts";
 import { createGateway } from "../apps/gateway/src/server.ts";
+import { readMoneySettings } from "../apps/gateway/src/settings.ts";
 import { createMockProvider } from "../apps/mock-provider/src/server.ts";
-import { startTraceWorker } from "../apps/trace-worker/src/worker.ts";
+import { startSpendWorker, startTraceWorker } from "../apps/trace-worker/src/worker.ts";
 
 const host = "127.0.0.1";
 
@@ -32,9 +34,17 @@ export async function startStack(db: Database, options: Options) {
   const { providers = fakeProviders(`${urlOf(mock.address())}/v1`, apiKey) } = options;
 
   const traces = openTraceQueue(queue);
-  const breakers = openBreakers({ url: queue.url, name: queue.name && `${queue.name}:breaker` });
-  const traceWorker = startTraceWorker({ db, queue });
-  const gateway = createGateway({ db, providers, traces, breakers, logger });
+  // Under other names in tests, so that each run has a Redis of its own.
+  const nameOf = (what: string) => queue.name && `${queue.name}:${what}`;
+  const breakers = openBreakers({ url: queue.url, name: nameOf("breaker") });
+  const { usdToInr, dailyCapMicroInr } = readMoneySettings(process.env);
+  const spend = { url: queue.url, name: nameOf("spend") };
+  const limits = openLimits({
+    ...{ db, dailyCapMicroInr, url: queue.url, name: nameOf("limits"), queue: spend.name },
+  });
+  const workers = [startTraceWorker({ db, queue }), startSpendWorker({ db, queue: spend })];
+  const services = { db, providers, traces, breakers, limits, usdToInr, logger };
+  const gateway = createGateway(services);
   const controlPlane = createControlPlane({ db, evalHooksEnabled: true, logger });
   await Promise.all([gateway.listen({ port: 0, host }), controlPlane.listen({ port: 0, host })]);
 
@@ -58,7 +68,7 @@ export async function startStack(db: Database, options: Options) {
       front.closeAllConnections();
       await Promise.all([gateway.close(), controlPlane.close()]);
       breakers.close();
-      await Promise.all([traces.close(), traceWorker.close()]);
+      await Promise.all([traces, limits, ...workers].map((service) => service.close()));
       mock.close();
       mock.closeAllConnections();
     },

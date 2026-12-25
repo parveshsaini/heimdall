@@ -2,10 +2,14 @@ import type { providers as names } from "@tomato/shared/providers";
 import { prettifyError, z } from "zod";
 import type { Provider } from "./provider.ts";
 
+/** Dollars per million tokens. */
+type Price = { input: number; output: number };
+
 /** What a policy needs to know about a provider. */
 export type RankedProvider = Provider & {
-  /** Dollars per million tokens. */
-  price: { input: number; output: number };
+  price: Price;
+  /** The price of a whole request, once its prompt is longer than this many tokens. */
+  longPrompts?: { over: number; price: Price };
   /** Higher is better. Set by hand from public comparisons, until we have scores of our own. */
   quality: number;
 };
@@ -21,6 +25,7 @@ const openai: Known = {
   model: "gpt-6-luna",
   format: "openai",
   price: { input: 0.1, output: 0.5 },
+  longPrompts: { over: 272_000, price: { input: 0.2, output: 0.75 } },
   quality: 1,
 };
 
@@ -39,8 +44,8 @@ const claude: Known = {
   url: "https://api.anthropic.com/v1",
   model: "claude-haiku-5-5",
   format: "claude",
-  // For a prompt of up to 100,000 tokens. A longer one costs five times as much.
   price: { input: 0.1, output: 0.5 },
+  longPrompts: { over: 100_000, price: { input: 0.5, output: 2.5 } },
   quality: 3,
 };
 

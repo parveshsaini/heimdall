@@ -1,22 +1,25 @@
 import { Readable } from "node:stream";
-import { type Database, findTeam, type Routes } from "@tomato/db";
+import { type Database, findTeam, type Team } from "@tomato/db";
 import { readBearer } from "@tomato/shared/bearer";
 import { readAnyBodyAsJson } from "@tomato/shared/json-body";
 import type { TraceQueue } from "@tomato/shared/trace-queue";
 import type { FastifyPluginCallback, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { type Bill, openBill } from "./bill.ts";
 import type { Breakers } from "./breaker.ts";
 import { type ChatRequest, chatRequest } from "./chat-request.ts";
+import { mostItCanUse } from "./cost.ts";
 import { ApiError, toApiError } from "./errors.ts";
 import { askInLine, type TimeLimits } from "./fallback.ts";
+import type { Limits } from "./limits.ts";
 import { type Chunk, join, saysSomething } from "./provider.ts";
 import type { RankedProvider } from "./providers.ts";
-import { chooseProviders, createSpeeds, readChaos } from "./routing.ts";
+import { type Choice, chooseProviders, createSpeeds, readChaos } from "./routing.ts";
 import { reasonFor, startTrace, traceModelName, traceUsage } from "./trace.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
-    team: { id: string; routes: Routes };
+    team: Team;
   }
 }
 
@@ -25,6 +28,9 @@ export type ChatOptions = {
   providers: RankedProvider[];
   traces: TraceQueue;
   breakers: Pick<Breakers, "choose" | "report">;
+  limits: Pick<Limits, "admit">;
+  /** Rupees for a dollar. */
+  usdToInr: number;
   timeLimits?: TimeLimits;
 };
 
@@ -33,7 +39,7 @@ const bodyLimit = 10 * 1024 * 1024;
 
 /** `POST /v1/chat/completions`, the path of every request, from top to bottom. */
 export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => {
-  const { db, providers, traces, breakers } = options;
+  const { db, providers, traces, breakers, limits, usdToInr } = options;
   const { timeLimits = { attempt: 10_000, total: 60_000 } } = options;
   const speeds = createSpeeds();
   readAnyBodyAsJson(app);
@@ -51,16 +57,22 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
       trace.stream = body.stream ?? false;
       const { route, line } = chooseProviders(body.model, team.routes, providers, speeds);
       trace.route = route;
+      const chaos = readChaos(request.headers["x-tomato-chaos"]);
+      const caller = untilCallerLeaves(reply);
+
+      const hold = holdFor(body, line, chaos, usdToInr);
+      const settle = await limits.admit(request.id, team, hold);
+      const bill = openBill({ request: body, usdToInr, trace, settle });
+      // However the request ends. First in line, because the trace is sent off at the same moment.
+      reply.raw.prependOnceListener("close", bill.close);
+
       const ask = <T>(finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>) =>
         askInLine(line, body, finish, {
-          chaos: readChaos(request.headers["x-tomato-chaos"]),
-          speeds,
-          breakers,
-          teamId: team.id,
-          caller: untilCallerLeaves(reply),
-          timeLimits,
-          trace,
-          log: request.log,
+          ...{ chaos, speeds, breakers, teamId: team.id, caller, timeLimits, trace },
+          ...{ measure: bill.measure, log: request.log },
+        }).catch(async (error) => {
+          await bill.close();
+          throw error;
         });
       const heading = {
         id: `chatcmpl-${request.id}`,
@@ -72,16 +84,18 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
         const { model, answer } = await ask(join);
         const { choices, usage } = answer;
         if (usage) traceUsage(trace, usage);
+        await bill.close();
         return { ...heading, object: "chat.completion", model, choices, usage };
       }
 
       // The answer has begun, but nothing is sent yet. So a failure could still have its own status.
       const { model, answer } = await ask((chunks) => chunks);
       const withUsage = body.stream_options?.include_usage === true;
+      const events = toEvents({ ...heading, model }, answer, withUsage, bill, request, reply);
       return reply
         .type("text/event-stream")
         .header("cache-control", "no-cache")
-        .send(Readable.from(toEvents({ ...heading, model }, answer, withUsage, request, reply)));
+        .send(Readable.from(events));
     },
   );
   done();
@@ -104,6 +118,25 @@ async function authenticate(db: Database, request: FastifyRequest) {
   request.team = team;
 }
 
+/** The longest answer that our models can write. */
+const longestAnswer = 128_000;
+
+/**
+ * Hardly any answer is longer. The cap for test teams counts on this: with the longest answer, less
+ * than a hundred requests without a limit would seem to use up a whole day, and cost almost nothing.
+ */
+const longAnswer = 16_000;
+
+/** What to set aside for a request, at the price of the provider that will probably answer. */
+function holdFor(request: ChatRequest, line: Choice[], chaos: Set<string>, usdToInr: number) {
+  const works = line.find(({ provider }) => !chaos.has(provider.name));
+  const { provider } = works ?? (line[0] as Choice);
+  return {
+    own: mostItCanUse(request, provider, usdToInr, longestAnswer),
+    shared: mostItCanUse(request, provider, usdToInr, longAnswer),
+  };
+}
+
 /** Fastify's own `request.signal` can't do this. It aborts as soon as the body has been read. */
 function untilCallerLeaves(reply: FastifyReply) {
   const caller = new AbortController();
@@ -121,11 +154,15 @@ function parse(body: unknown): ChatRequest {
   throw new ApiError(400, param ? `${param}: ${message}` : message, { param });
 }
 
-/** Writes the pieces as server-sent events, and ends with an error event if the answer breaks off. */
+/**
+ * Writes the pieces as server-sent events, and ends with an error event if the answer breaks off.
+ * The bill is closed before the end, so that the caller's next request finds the right budget.
+ */
 async function* toEvents(
   heading: object,
   chunks: AsyncIterable<Chunk>,
   withUsage: boolean,
+  bill: Bill,
   request: FastifyRequest,
   reply: FastifyReply,
 ) {
@@ -139,6 +176,7 @@ async function* toEvents(
       if (saysSomething(chunk)) trace.firstTokenMs ??= Math.ceil(reply.elapsedTime);
       yield event({ ...heading, object: "chat.completion.chunk", ...chunk });
     }
+    await bill.close();
     yield "data: [DONE]\n\n";
   } catch (error) {
     // The status was sent long ago, so this event is the only way left to say it.
@@ -148,6 +186,7 @@ async function* toEvents(
     trace.error = reasonFor(error);
     const lastAttempt = trace.attempts?.at(-1);
     if (lastAttempt) lastAttempt.error = trace.error;
+    await bill.close();
     yield event(shown.body);
   }
 }

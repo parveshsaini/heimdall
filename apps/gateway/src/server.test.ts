@@ -8,6 +8,8 @@ import { createTestDatabase } from "@tomato/db/testing";
 import { createMockProvider } from "@tomato/mock-provider";
 import type { Trace } from "@tomato/shared/trace-queue";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { ApiError } from "./errors.ts";
+import type { Cost, Limits } from "./limits.ts";
 import { createGateway } from "./server.ts";
 
 const providerKey = "the-key-that-only-we-know";
@@ -25,6 +27,12 @@ const traces: Trace[] = [];
 const queue = { add: (trace: Trace) => void traces.push(trace) };
 /** Always closed. Most tests here have only one provider, which fails on purpose. */
 const breakers = { choose: async () => ({ place: 0, halfOpen: false }), report: () => {} };
+/** What requests cost, by their ID. A request that is settled twice is here twice. */
+const bills: { id: string; costs: Cost[] }[] = [];
+/** Lets everyone in. The limits themselves have their own tests. */
+const noLimits: Pick<Limits, "admit"> = {
+  admit: async (id) => async (costs) => void bills.push({ id, costs }),
+};
 const cleanUps: (() => unknown)[] = [];
 
 beforeAll(async () => {
@@ -64,7 +72,12 @@ async function closedAddress() {
   return address;
 }
 
-type Options = { db?: Database; timeLimit?: number; logger?: boolean };
+type Options = {
+  db?: Database;
+  timeLimit?: number;
+  logger?: boolean;
+  limits?: Pick<Limits, "admit">;
+};
 
 const fake = (url: string, model = "fake-1") => ({
   ...{ name: "fake", url, apiKey: providerKey, model },
@@ -77,6 +90,8 @@ function createTestGateway(providerUrl: string, { timeLimit = 60_000, ...options
     providers: [fake(providerUrl)],
     traces: queue,
     breakers,
+    limits: noLimits,
+    usdToInr: 93,
     timeLimits: { attempt: timeLimit, total: timeLimit },
     ...options,
   });
@@ -112,6 +127,12 @@ async function events(response: Response) {
     .map((event) => event.replace("data: ", ""))
     .map((data) => (data === "[DONE]" ? data : JSON.parse(data)));
 }
+
+const anyAmounts = {
+  inputTokens: expect.any(Number),
+  outputTokens: expect.any(Number),
+  costMicroInr: expect.any(Number),
+};
 
 const chunk = (delta: object, finish_reason: string | null = null) =>
   `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
@@ -187,6 +208,8 @@ test("a model asked for by name answers itself, and any other name gets the firs
     db: database.db,
     traces: queue,
     breakers,
+    limits: noLimits,
+    usdToInr: 93,
     providers: [fake(server, "first"), fake(server, "second")],
   });
   cleanUps.push(() => app.close());
@@ -500,6 +523,9 @@ describe("when the caller", () => {
     expect(sent).toBeGreaterThan(10_000);
     expect(sent).toBeLessThan(20_000_000);
     await reply.body?.cancel();
+    // They left while we waited for them to read, and what had arrived is still paid for.
+    const id = reply.headers.get("x-request-id");
+    await vi.waitFor(() => expect(bills.filter((bill) => bill.id === id)).toHaveLength(1));
   }, 10_000);
 
   test("stops reading for good, the provider isn't kept waiting forever", async () => {
@@ -551,9 +577,243 @@ describe("when Postgres", () => {
   });
 });
 
-describe("the trace", () => {
-  const counts = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
+const counts = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
 
+describe("what a request costs", () => {
+  /** The costs of the one request that `act` makes. It must be settled exactly once. */
+  async function costsOf(act: () => Promise<Response>) {
+    const response = await act();
+    const id = response.headers.get("x-request-id");
+    await response.text().catch(() => {});
+    const mine = () => bills.filter((bill) => bill.id === id);
+    await vi.waitFor(() => expect(mine()).not.toHaveLength(0));
+    await sleep(50);
+    expect(mine()).toHaveLength(1);
+    return mine()[0]?.costs;
+  }
+
+  const cost = (fields: Partial<Cost>) => ({
+    ...{ attempt: 1, provider: "fake", model: "fake-1", inputTokens: 3, outputTokens: 1 },
+    ...{ cachedTokens: 0, cacheWriteTokens: 0, estimated: false, usdToInr: 93, costMicroInr: 372 },
+    ...fields,
+  });
+
+  test.each(bothWays)("follows from the provider's counts, $way", async (fields) => {
+    const provider = await scriptedProvider((response) => {
+      response.write(chunk({ role: "assistant", content: "hi" }, "stop"));
+      response.end(`data: ${JSON.stringify({ choices: [], usage: counts })}\n\n`);
+    });
+    const gateway = await startGateway(provider);
+
+    expect(await costsOf(() => chat(gateway, "hello", { fields }))).toEqual([cost({})]);
+  });
+
+  test("includes an attempt that broke off and was replaced", async () => {
+    const text = "[mock drop-midway,ok replaced] one two three four";
+    const costs = await costsOf(() => chat(url, text));
+
+    // The fake LLM counts words, and we count letters.
+    expect(costs).toEqual([
+      cost({ attempt: 1, estimated: true, ...anyAmounts }),
+      cost({ attempt: 2, estimated: false, ...anyAmounts }),
+    ]);
+    expect(costs?.[0]?.outputTokens).toBeGreaterThan(0);
+    expect(costs?.[1]?.inputTokens).toBe(7);
+  });
+
+  test.each(["[mock 400]", "[mock 429]", "[mock 500]", "[mock drop]"])(
+    "is nothing when the provider doesn't take it: %s",
+    async (text) => {
+      expect(await costsOf(() => chat(url, text))).toEqual([]);
+    },
+  );
+
+  test("is an estimate when the provider takes it and then says nothing", async () => {
+    const provider = await scriptedProvider((response) => response.flushHeaders());
+    const gateway = await startGateway(provider, { timeLimit: 200 });
+
+    expect(await costsOf(() => chat(gateway, "hello"))).toEqual([
+      cost({ estimated: true, ...anyAmounts, outputTokens: 0 }),
+    ]);
+  });
+
+  test("is an estimate when a stream breaks off, and counts what had arrived", async () => {
+    const provider = await scriptedProvider(async (response) => {
+      response.write(chunk({ role: "assistant", content: "x".repeat(4000) }));
+      await sleep(50);
+      response.destroy();
+    });
+    const gateway = await startGateway(provider);
+    const fields = { stream: true };
+
+    expect(await costsOf(() => chat(gateway, "hello", { fields }))).toEqual([
+      cost({ estimated: true, ...anyAmounts, outputTokens: 1000 }),
+    ]);
+  });
+
+  test("is an estimate when the caller leaves in the middle", async () => {
+    const provider = await scriptedProvider((response) => {
+      response.write(chunk({ role: "assistant", content: "x".repeat(4000) }));
+    });
+    const gateway = await startGateway(provider);
+
+    const costs = await costsOf(async () => {
+      const response = await chat(gateway, "hello", { fields: { stream: true } });
+      const reader = response.body?.getReader();
+      await reader?.read();
+      await reader?.cancel();
+      return new Response(null, { headers: response.headers });
+    });
+    expect(costs).toEqual([cost({ estimated: true, ...anyAmounts, outputTokens: 1000 })]);
+  });
+
+  test.each(bothWays)("is settled once, whenever the caller leaves, $way", async (fields) => {
+    const admitted: string[] = [];
+    const settled: string[] = [];
+    const limits: Options["limits"] = {
+      async admit(id) {
+        admitted.push(id);
+        return async () => void settled.push(id);
+      },
+    };
+    const gateway = await startGateway(await startProvider(createMockProvider(providerKey)), {
+      limits,
+    });
+    const askAll = async (leaveAfter?: (i: number) => number) => {
+      const asked = Array.from({ length: 60 }, async (_, i) => {
+        const signal = leaveAfter && AbortSignal.timeout(Math.round(leaveAfter(i)));
+        return (await chat(gateway, "one two", { fields, signal })).text();
+      });
+      return new Set((await Promise.allSettled(asked)).map(({ status }) => status));
+    };
+    const start = performance.now();
+    expect(await askAll()).toEqual(new Set(["fulfilled"]));
+    const longest = performance.now() - start;
+
+    // Some leave before the answer begins, some while it runs, and some when it is over.
+    const outcomes = await askAll((i) => (longest * i) / 50);
+    expect(outcomes).toEqual(new Set(["fulfilled", "rejected"]));
+    await vi.waitFor(() => expect(settled.toSorted()).toEqual(admitted.toSorted()));
+    await sleep(100);
+    expect(settled).toHaveLength(admitted.length);
+  });
+
+  test.each([
+    ["an answer in one piece", "hello", false],
+    ["a streamed answer", "hello", true],
+    ["an error", "[mock 500]", false],
+    ["an error instead of a stream", "[mock 500]", true],
+    ["a stream that breaks off", "[mock drop-midway] one two three", true],
+  ])("is settled before the caller has the end of %s", async (_name, text, stream) => {
+    // Otherwise their next request could find the money still set aside.
+    let settled = false;
+    const limits: Options["limits"] = {
+      admit: async () => async () => {
+        await sleep(200);
+        settled = true;
+      },
+    };
+    const gateway = await startGateway(await startProvider(createMockProvider(providerKey)), {
+      limits,
+    });
+    await (await chat(gateway, text, { fields: { stream } })).text();
+
+    expect(settled).toBe(true);
+  });
+});
+
+describe("what is set aside for a request", () => {
+  /** What a gateway with a cheap and a dear provider asks for. */
+  async function holdFor(fields: object, headers = {}) {
+    const holds: Parameters<Limits["admit"]>[2][] = [];
+    const server = await startProvider(createMockProvider(providerKey));
+    const app = createGateway({
+      ...{ db: database.db, traces: queue, breakers, usdToInr: 100 },
+      providers: [
+        { ...fake(server), name: "cheap" },
+        { ...fake(server), name: "dear", price: { input: 1, output: 10 } },
+      ],
+      limits: {
+        async admit(_id, _team, hold) {
+          holds.push(hold);
+          return async () => {};
+        },
+      },
+    });
+    cleanUps.push(() => app.close());
+    await chat(await app.listen({ port: 0, host: "127.0.0.1" }), "hello", { fields, headers });
+    return holds[0];
+  }
+
+  /** The question itself is about ten tokens. */
+  const about = (number: number) => ({
+    asymmetricMatch: (other: number) => other > number && other < number + 20 * 100,
+  });
+
+  test("is the caller's own limit, for the team and for the cap", async () => {
+    const hold = { microInr: about(100 * 100), tokens: about(100) };
+
+    expect(await holdFor({ max_tokens: 100 })).toEqual({ own: hold, shared: hold });
+  });
+
+  test("without a limit is the longest answer for the team, and a long one for the cap", async () => {
+    expect(await holdFor({})).toEqual({
+      own: { microInr: about(128_000 * 100), tokens: about(128_000) },
+      shared: { microInr: about(16_000 * 100), tokens: about(16_000) },
+    });
+  });
+
+  test("goes by the price of who will answer, which isn't a provider that chaos fails", async () => {
+    const headers = { "x-tomato-chaos": "fail-provider=cheap" };
+
+    expect((await holdFor({ max_tokens: 100 }, headers))?.own.microInr).toEqual(
+      about(100 * 10 * 100),
+    );
+  });
+});
+
+describe("a request over a limit", () => {
+  const limits = (retryAfter?: number): Options["limits"] => ({
+    admit: async () => {
+      throw new ApiError(429, "Too much", { code: "some_code", retryAfter });
+    },
+  });
+
+  test.each(bothWays)("gets a 429 that no library retries, $way", async (fields) => {
+    let called = false;
+    const provider = await scriptedProvider((response) => {
+      called = true;
+      response.end();
+    });
+    const gateway = await startGateway(provider, { limits: limits(42) });
+    const begin = traces.length;
+    const response = await chat(gateway, "hello", { fields });
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get("x-should-retry")).toBe("false");
+    expect(response.headers.get("retry-after")).toBe("42");
+    expect(await response.json()).toEqual({
+      error: { message: "Too much", type: "rate_limit_error", param: null, code: "some_code" },
+    });
+    expect(called).toBe(false);
+    await vi.waitFor(() => expect(traces.length).toBeGreaterThan(begin));
+    expect(traces.at(-1)).toMatchObject({ status: 429, error: "some_code", stream: fields.stream });
+  });
+
+  test("isn't told to wait when waiting won't help", async () => {
+    const gateway = await startGateway(await closedAddress(), { limits: limits() });
+
+    expect((await chat(gateway, "hello")).headers.has("retry-after")).toBe(false);
+  });
+
+  test("but with a mistake in it gets a 400, and takes nothing from any limit", async () => {
+    const gateway = await startGateway(await closedAddress(), { limits: limits() });
+
+    expect((await chat(gateway, "hello", { fields: { messages: [] } })).status).toBe(400);
+  });
+});
+
+describe("the trace", () => {
   /** Every trace of the gateway that `act` calls. There must be exactly one per request. */
   async function tracesOf(act: () => unknown, expected = 1) {
     // By their start, because requests of earlier tests may still end during this one.
@@ -598,6 +858,7 @@ describe("the trace", () => {
           model: "fake-1",
           reason: "cheapest",
           durationMs: expect.any(Number),
+          costMicroInr: 372,
         },
       ],
       stream,
@@ -605,6 +866,7 @@ describe("the trace", () => {
       durationMs: expect.any(Number),
       promptTokens: 3,
       completionTokens: 1,
+      costMicroInr: 372,
       ...(stream && { firstTokenMs: expect.any(Number) }),
     });
     expect(trace.durationMs).toBeGreaterThan(390);
@@ -694,7 +956,17 @@ describe("the trace", () => {
     });
 
     const error = expect.stringMatching(/^fake /);
-    expect(trace).toMatchObject({ status: 503, error, attempts: [{ error }] });
+    expect(trace).toMatchObject({ status: 503, error, attempts: [{ error, estimated: true }] });
+    expect(trace.costMicroInr).toBeGreaterThan(0);
+  });
+
+  test("shows what each attempt cost, and all of them together", async () => {
+    const trace = await traceOf(() => chat(url, "[mock 500,ok costs] one two"));
+    const [failed, answered] = trace.attempts ?? [];
+
+    expect(failed?.costMicroInr).toBe(0);
+    expect(answered?.costMicroInr).toBeGreaterThan(0);
+    expect(trace.costMicroInr).toBe(answered?.costMicroInr);
   });
 
   test.each(bothWays)("of a caller who left, $way", async ({ stream }) => {
@@ -717,6 +989,8 @@ describe("the trace", () => {
     expect(trace).toMatchObject({ provider: "fake", status: 499 });
     expect(trace.attempts).toHaveLength(1);
     expect(trace.error).toBeUndefined();
+    // In one piece, the provider hadn't even taken the request.
+    expect(Boolean(trace.costMicroInr)).toBe(stream);
   });
 
   test("of callers who hang up at the last line of a complete answer says 200", async () => {
