@@ -552,12 +552,14 @@ describe("the trace", () => {
 
   /** Every trace of the gateway that `act` calls. There must be exactly one per request. */
   async function tracesOf(act: () => unknown, expected = 1) {
-    const before = traces.length;
+    // By their start, because requests of earlier tests may still end during this one.
+    const begin = new Date();
+    const mine = () => traces.filter(({ startedAt }) => startedAt >= begin);
     await act();
-    await vi.waitFor(() => expect(traces.length - before).toBeGreaterThanOrEqual(expected));
+    await vi.waitFor(() => expect(mine().length).toBeGreaterThanOrEqual(expected));
     await sleep(50);
-    expect(traces.length - before).toBe(expected);
-    return traces.slice(before);
+    expect(mine()).toHaveLength(expected);
+    return mine();
   }
   const traceOf = async (act: () => unknown) => (await tracesOf(act))[0] as Trace;
 
