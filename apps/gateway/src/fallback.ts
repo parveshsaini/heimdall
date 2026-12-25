@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Attempt } from "@tomato/shared/trace-queue";
 import type { FastifyBaseLogger } from "fastify";
+import type { Breakers } from "./breaker.ts";
 import type { ChatRequest } from "./chat-request.ts";
 import { ApiError, ProviderError } from "./errors.ts";
 import { type Chunk, saysSomething, stream } from "./provider.ts";
@@ -18,6 +19,8 @@ type Options = {
   /** Providers to treat as failing. */
   chaos: Set<string>;
   speeds: Speeds;
+  breakers: Pick<Breakers, "choose" | "report">;
+  teamId: string;
   /** Aborts when the caller leaves. */
   caller: AbortSignal;
   timeLimits: TimeLimits;
@@ -34,40 +37,65 @@ export async function askInLine<T>(
   line: Choice[],
   request: ChatRequest,
   finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>,
-  { chaos, speeds, caller, timeLimits, trace, log }: Options,
+  { chaos, speeds, breakers, teamId, caller, timeLimits, trace, log }: Options,
 ) {
   const deadline = performance.now() + timeLimits.total;
   const waiting = [...line];
+  /** Their breakers are open. They are asked when nobody else is left. */
+  const skipped: Choice[] = [];
   const attempts: Attempt[] = [];
   trace.attempts = attempts;
 
+  /** `halfOpen` means that a good answer closes the provider's breaker. */
+  async function nextInLine(): Promise<(Choice & { halfOpen: boolean }) | undefined> {
+    if (waiting.length === 0) waiting.push(...skipped.splice(0));
+    if (!waiting[0] || waiting[0].reason === lastResort) {
+      const next = waiting.shift();
+      return next && { ...next, halfOpen: true };
+    }
+    const names = waiting.map(({ provider }) => provider.name);
+    const { place, halfOpen } = await breakers.choose(teamId, names);
+    for (const { provider, reason } of waiting.splice(0, place)) {
+      const { name, model } = provider;
+      const error = "its circuit breaker is open";
+      attempts.push({ provider: name, model, reason, error, durationMs: 0 });
+      skipped.push({ provider, reason: lastResort });
+    }
+    const next = waiting.shift();
+    if (!next) return nextInLine();
+    return { ...next, reason: halfOpen ? "half-open" : next.reason, halfOpen };
+  }
+
   let failure: unknown;
-  // An empty answer or a 400 may be right, or a quirk of one provider. So we ask one other, and
-  // then believe them.
-  let opinions = 0;
+  // Either may be right, or a quirk of one provider. A 400 costs nothing, so we ask everyone before
+  // we believe it. An empty answer costs money, so we ask one other.
   let refusal: ApiError | undefined;
   let emptyAnswer: { provider: string; model: string; answer: T } | undefined;
 
-  while (opinions < 2) {
-    const next = waiting.shift();
+  while (true) {
+    const next = await nextInLine();
     const startedAt = performance.now();
     const timeLeft = deadline - startedAt;
     // Nobody answers faster than that.
     if (!next || timeLeft < 100) break;
 
-    const { reason, provider } = next;
+    const { reason, provider, halfOpen } = next;
     const { name, model } = provider;
     const attempt: Attempt = { provider: name, model, reason, durationMs: 0 };
     attempts.push(attempt);
     Object.assign(trace, { provider: name, model });
     try {
-      if (chaos.has(name)) throw new ProviderError(`${name} fails because of the chaos header`);
+      if (chaos.has(name)) {
+        breakers.report(teamId, name, { ok: false, chaos: true });
+        throw new ProviderError(`${name} fails because of the chaos header`);
+      }
+      const answered = stream(provider, request, {
+        caller,
+        toBegin: waiting.length > 0 ? Math.min(timeLimits.attempt, timeLeft) : timeLeft,
+        toContinue: timeLimits.total,
+      });
       const { chunks, empty } = await begin(
-        stream(provider, request, {
-          caller,
-          toBegin: waiting.length > 0 ? Math.min(timeLimits.attempt, timeLeft) : timeLeft,
-          toContinue: timeLimits.total,
-        }),
+        watch(answered, (ok) => breakers.report(teamId, name, { ok, halfOpen })),
       );
       attempt.durationMs = Math.round(performance.now() - startedAt);
       speeds.record(model, attempt.durationMs);
@@ -75,8 +103,8 @@ export async function askInLine<T>(
       if (!empty) return { model, answer };
 
       attempt.error = `${name} gave an empty answer`;
-      emptyAnswer ??= { provider: name, model, answer };
-      opinions++;
+      if (emptyAnswer) break;
+      emptyAnswer = { provider: name, model, answer };
     } catch (error) {
       attempt.durationMs = Math.round(performance.now() - startedAt);
       attempt.error = caller.aborted
@@ -85,14 +113,14 @@ export async function askInLine<T>(
       if (caller.aborted) throw error;
       if (error instanceof ApiError) {
         refusal ??= error;
-        opinions++;
         continue;
       }
       failure = error;
       if (chaos.has(name)) continue;
       log.warn(error);
       speeds.record(model, timeLimits.attempt);
-      if (error instanceof ProviderError && error.mayPass && reason !== "retry") {
+      const mayPass = error instanceof ProviderError && error.mayPass;
+      if (mayPass && reason !== "retry" && !halfOpen) {
         // A bit of chance, so that requests that failed together don't all come back together.
         await sleep(200 + Math.random() * 100);
         waiting.unshift({ provider, reason: "retry" });
@@ -104,6 +132,30 @@ export async function askInLine<T>(
   const { provider, model, answer } = emptyAnswer;
   Object.assign(trace, { provider, model });
   return { model, answer };
+}
+
+const lastResort = "last resort";
+
+/**
+ * Tells the provider's breaker how the answer goes: once when it begins, and once more if it then
+ * breaks off. A 400 is the caller's mistake, so it shows that the provider works.
+ */
+async function* watch(chunks: AsyncIterable<Chunk>, tell: (ok: boolean) => void) {
+  let begun = false;
+  try {
+    for await (const chunk of chunks) {
+      if (!begun && saysSomething(chunk)) {
+        begun = true;
+        tell(true);
+      }
+      yield chunk;
+    }
+    if (!begun) tell(true);
+  } catch (error) {
+    if (error instanceof ProviderError) tell(false);
+    else if (error instanceof ApiError && error.status === 400) tell(true);
+    throw error;
+  }
 }
 
 /** Waits until the answer has begun. Some providers send an empty piece first, and then fail. */

@@ -5,6 +5,7 @@ import { pipeline } from "node:stream";
 import type { Database } from "@tomato/db";
 import { openTraceQueue, type QueueAddress } from "@tomato/shared/trace-queue";
 import { createControlPlane } from "../apps/control-plane/src/server.ts";
+import { openBreakers } from "../apps/gateway/src/breaker.ts";
 import { fakeProviders, type RankedProvider } from "../apps/gateway/src/providers.ts";
 import { createGateway } from "../apps/gateway/src/server.ts";
 import { createMockProvider } from "../apps/mock-provider/src/server.ts";
@@ -31,8 +32,9 @@ export async function startStack(db: Database, options: Options) {
   const { providers = fakeProviders(`${urlOf(mock.address())}/v1`, apiKey) } = options;
 
   const traces = openTraceQueue(queue);
+  const breakers = openBreakers({ url: queue.url, name: queue.name && `${queue.name}:breaker` });
   const traceWorker = startTraceWorker({ db, queue });
-  const gateway = createGateway({ db, providers, traces, logger });
+  const gateway = createGateway({ db, providers, traces, breakers, logger });
   const controlPlane = createControlPlane({ db, evalHooksEnabled: true, logger });
   await Promise.all([gateway.listen({ port: 0, host }), controlPlane.listen({ port: 0, host })]);
 
@@ -55,6 +57,7 @@ export async function startStack(db: Database, options: Options) {
       front.close();
       front.closeAllConnections();
       await Promise.all([gateway.close(), controlPlane.close()]);
+      breakers.close();
       await Promise.all([traces.close(), traceWorker.close()]);
       mock.close();
       mock.closeAllConnections();

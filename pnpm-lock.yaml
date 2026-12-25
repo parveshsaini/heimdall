@@ -50,6 +50,9 @@ importers:
 
   apps/gateway:
     dependencies:
+      '@redis/client':
+        specifier: ^6.4.0
+        version: 6.4.0
       '@tomato/db':
         specifier: workspace:*
         version: link:../../packages/db

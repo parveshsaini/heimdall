@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { FastifyBaseLogger } from "fastify";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import type { Breakers } from "./breaker.ts";
 import { chatRequest } from "./chat-request.ts";
 import { ApiError, ProviderError } from "./errors.ts";
 import { askInLine } from "./fallback.ts";
@@ -13,7 +14,19 @@ const bothWays = [
   { way: "streamed", stream: true },
 ];
 
-afterEach(() => vi.restoreAllMocks());
+/** What each test's providers do, by the test's own part of their addresses. */
+const scripts: ((name: string, options?: RequestInit) => Response)[] = [];
+
+// Most of these tests wait for a time limit, so they run side by side.
+beforeAll(() => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+    const [name = "", id] = new URL(String(url)).hostname.split(".");
+    const answer = scripts[Number(id)];
+    if (!answer) throw new Error(`No test asked for ${url}`);
+    return answer(name, options);
+  });
+});
+afterAll(() => vi.restoreAllMocks());
 
 /** A piece of a stream, the milliseconds until the next one, or a lost connection. */
 type Step = string | number | "lost";
@@ -33,8 +46,8 @@ const refused = ["refused"] as Reaction;
 /** Puts providers in line. Each reacts to its first request, its second and so on. */
 function setUp(script: Record<string, Reaction[]>) {
   const calls: string[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
-    const name = new URL(String(url)).hostname;
+  const id = scripts.length;
+  scripts.push((name, options) => {
     const reaction = script[name]?.[calls.filter((call) => call === name).length];
     calls.push(name);
     if (reaction === undefined) throw new Error(`Nobody expected this request to ${name}`);
@@ -47,9 +60,8 @@ function setUp(script: Record<string, Reaction[]>) {
   });
   const line = Object.keys(script).map((name, place) => ({
     provider: {
-      ...{ name, url: `http://${name}`, apiKey: "secret", model: `${name}-1` },
-      format: "openai" as const,
-      ...{ price: { input: 1, output: 1 }, quality: 1 },
+      ...{ name, url: `http://${name}.${id}.test`, apiKey: "secret", model: `${name}-1` },
+      ...{ format: "openai" as const, price: { input: 1, output: 1 }, quality: 1 },
     },
     reason: place > 0 ? "fallback" : "cheapest",
   }));
@@ -77,8 +89,26 @@ function play(steps: Step[], signal: AbortSignal) {
   });
 }
 
+/** Breakers in a state that a test chooses. They don't change by themselves. */
+function fakeBreakers({ open = [], halfOpen = [] }: { open?: string[]; halfOpen?: string[] }) {
+  const reports: string[] = [];
+  const breakers: Pick<Breakers, "choose" | "report"> = {
+    async choose(_team, names) {
+      const place = names.findIndex((name) => !open.includes(name));
+      if (place < 0) return { place: names.length, halfOpen: false };
+      return { place, halfOpen: halfOpen.includes(names[place] ?? "") };
+    },
+    report(team, name, { ok, chaos, halfOpen }) {
+      const how = `${chaos ? " by chaos" : ""}${halfOpen ? " as a test" : ""}`;
+      reports.push(`${team}: ${name} ${ok ? "works" : "fails"}${how}`);
+    },
+  };
+  return { breakers, reports };
+}
+
 type Settings = {
   stream: boolean;
+  breakers?: Pick<Breakers, "choose" | "report">;
   chaos?: string[];
   attempt?: number;
   total?: number;
@@ -94,6 +124,8 @@ async function ask({ line }: ReturnType<typeof setUp>, settings: Settings) {
   const options = {
     chaos: new Set(chaos),
     speeds: settings.speeds ?? createSpeeds(),
+    breakers: settings.breakers ?? fakeBreakers({}).breakers,
+    teamId: "team",
     caller: settings.caller ?? new AbortController().signal,
     timeLimits: { attempt, total },
     trace,
@@ -128,7 +160,7 @@ async function ask({ line }: ReturnType<typeof setUp>, settings: Settings) {
 const outcomes = ({ attempts = [] }: Notes) =>
   attempts.map(({ provider, reason, error }) => `${provider} ${reason}: ${error ?? "ok"}`);
 
-describe.each(bothWays)("$way", ({ stream }) => {
+describe.concurrent.each(bothWays)("$way", ({ stream }) => {
   test("the first in line answers, and nobody else is asked", async () => {
     const setup = setUp({ a: [says("from a")], b: [] });
     const { text, model, trace } = await ask(setup, { stream });
@@ -272,27 +304,26 @@ describe.each(bothWays)("$way", ({ stream }) => {
     },
   );
 
-  test("a 400 gets a second opinion", async () => {
-    const setup = setUp({ a: [400], b: [says("from b")] });
+  // Each provider refuses other things. A 400 costs nothing, so it is worth asking them all.
+  test("a 400 is believed only once everyone says so", async () => {
+    const setup = setUp({ a: [400], b: [400], c: [says("from c")] });
     const { text, trace } = await ask(setup, { stream });
 
-    expect(text).toBe("from b");
-    expect(outcomes(trace)[0]).toBe("a cheapest: refused the request");
+    expect(text).toBe("from c");
+    expect(outcomes(trace)).toEqual([
+      "a cheapest: refused the request",
+      "b fallback: refused the request",
+      "c fallback: ok",
+    ]);
   });
 
-  test("two 400s are believed, and the caller gets the first", async () => {
-    const setup = setUp({ a: [400], b: [400], c: [] });
+  test("when everyone says 400, the caller gets the first", async () => {
+    const setup = setUp({ a: [400], b: [400], c: [400] });
     const { error } = await ask(setup, { stream });
 
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ status: 400, message: "a says 400" });
-    expect(setup.calls).toEqual(["a", "b"]);
-  });
-
-  test("a failure is no second opinion on a 400, so the one after it is asked", async () => {
-    const setup = setUp({ a: [400], b: [429], c: [says("from c")] });
-
-    expect((await ask(setup, { stream })).text).toBe("from c");
+    expect(setup.calls).toEqual(["a", "b", "c"]);
   });
 
   test("a 400 counts more than a failure", async () => {
@@ -347,7 +378,125 @@ describe.each(bothWays)("$way", ({ stream }) => {
   });
 });
 
-describe("an answer that breaks off", () => {
+describe.concurrent.each(bothWays)("circuit breakers, $way", ({ stream }) => {
+  test("a provider whose breaker is open isn't called, and the trace says so", async () => {
+    const setup = setUp({ a: [], b: [says("from b")] });
+    const { breakers } = fakeBreakers({ open: ["a"] });
+    const { text, trace, took } = await ask(setup, { stream, breakers });
+
+    expect({ text, calls: setup.calls }).toEqual({ text: "from b", calls: ["b"] });
+    expect(outcomes(trace)).toEqual(["a cheapest: its circuit breaker is open", "b fallback: ok"]);
+    expect(took).toBeLessThan(1000);
+  });
+
+  test("open breakers never fail a request: they are asked when nobody else is left", async () => {
+    const setup = setUp({ a: [429], b: [says("from b")], c: [429] });
+    const { breakers, reports } = fakeBreakers({ open: ["a", "b"] });
+    const { text, trace } = await ask(setup, { stream, breakers });
+
+    expect({ text, calls: setup.calls }).toEqual({ text: "from b", calls: ["c", "a", "b"] });
+    expect(outcomes(trace)).toEqual([
+      "a cheapest: its circuit breaker is open",
+      "b fallback: its circuit breaker is open",
+      "c fallback: c answered with status 429",
+      "a last resort: a answered with status 429",
+      "b last resort: ok",
+    ]);
+    // It answered, so its breaker can close.
+    expect(reports.at(-1)).toBe("team: b works as a test");
+  });
+
+  test("with every breaker open, the usual one is asked first", async () => {
+    const setup = setUp({ a: [says("from a")], b: [] });
+    const { breakers } = fakeBreakers({ open: ["a", "b"] });
+
+    expect(await ask(setup, { stream, breakers })).toMatchObject({ text: "from a", model: "a-1" });
+  });
+
+  test("when everyone fails with every breaker open, it ends, with one try each", async () => {
+    const setup = setUp({ a: [500], b: [500] });
+    const { breakers } = fakeBreakers({ open: ["a", "b"] });
+    const { error } = await ask(setup, { stream, breakers });
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(setup.calls).toEqual(["a", "b"]);
+  });
+
+  test("a half-open one is tested with this request, and the trace says so", async () => {
+    const setup = setUp({ a: [says("from a")], b: [] });
+    const { breakers, reports } = fakeBreakers({ halfOpen: ["a"] });
+    const { trace } = await ask(setup, { stream, breakers });
+
+    expect(outcomes(trace)).toEqual(["a half-open: ok"]);
+    expect(reports).toEqual(["team: a works as a test"]);
+  });
+
+  test("a test that fails isn't repeated", async () => {
+    const setup = setUp({ a: [500], b: [says("from b")] });
+    const { breakers, reports } = fakeBreakers({ halfOpen: ["a"] });
+    const { text, took } = await ask(setup, { stream, breakers });
+
+    expect({ text, calls: setup.calls }).toEqual({ text: "from b", calls: ["a", "b"] });
+    expect(reports).toEqual(["team: a fails as a test", "team: b works"]);
+    expect(took).toBeLessThan(1000);
+  });
+
+  test("the last one with a closed breaker may use all the time that is left", async () => {
+    const setup = setUp({ a: [], b: [[300, ...says("from b")]] });
+    const { breakers } = fakeBreakers({ open: ["a"] });
+
+    expect((await ask(setup, { stream, breakers, attempt: 100, total: 2000 })).text).toBe("from b");
+  });
+
+  test.each<[string, Reaction[], string[]]>([
+    ["a 5xx, and the second try", [500, 500], ["fails", "fails"]],
+    ["a 429", [429], ["fails"]],
+    ["a wrong key", [401], ["fails"]],
+    // The request may be wrong, but the provider works.
+    ["a 400", [400], ["works"]],
+    ["an empty answer", [saysNothing], ["works"]],
+    ["an answer cut off by the token limit", [[piece({}, "length")]], ["works"]],
+    ["an answer", [says("from a")], ["works"]],
+  ])("hear about %s", async (_name, reactions, expected) => {
+    const setup = setUp({ a: reactions, b: [says("from b")] });
+    const { breakers, reports } = fakeBreakers({});
+    await ask(setup, { stream, breakers });
+
+    const aboutA = reports.filter((report) => report.startsWith("team: a"));
+    expect(aboutA).toEqual(expected.map((what) => `team: a ${what}`));
+  });
+
+  test("hear that an answer broke off, although it began well", async () => {
+    const half = [opening, piece({ content: "half of a" }), "lost"];
+    const setup = setUp({ a: [half, half], b: [says("all of b")] });
+    const { breakers, reports } = fakeBreakers({});
+    await ask(setup, { stream, breakers });
+
+    expect(reports.slice(0, 2)).toEqual(["team: a works", "team: a fails"]);
+  });
+
+  test("hear about chaos as such", async () => {
+    const setup = setUp({ a: [], b: [says("from b")] });
+    const { breakers, reports } = fakeBreakers({});
+    await ask(setup, { stream, breakers, chaos: ["a"] });
+
+    expect(reports).toEqual(["team: a fails by chaos", "team: b works"]);
+  });
+
+  test("hear nothing when the caller leaves", async () => {
+    const setup = setUp({ a: [[forever]], b: [] });
+    const { breakers, reports } = fakeBreakers({});
+    const leave = new AbortController();
+    const asked = ask(setup, { stream, breakers, caller: leave.signal });
+    await sleep(50);
+    leave.abort();
+    await asked;
+
+    expect(reports).toEqual([]);
+  });
+});
+
+describe.concurrent("an answer that breaks off", () => {
   const half = [opening, piece({ content: "half of a" }), "lost"];
 
   test("in the middle of a stream is an error, and nobody continues it", async () => {

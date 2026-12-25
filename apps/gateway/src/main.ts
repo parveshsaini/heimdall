@@ -1,6 +1,7 @@
 import { connect } from "@tomato/db";
 import { openTraceQueue } from "@tomato/shared/trace-queue";
 import { prettifyError, z } from "zod";
+import { openBreakers } from "./breaker.ts";
 import { readProviders } from "./providers.ts";
 import { createGateway } from "./server.ts";
 
@@ -18,8 +19,11 @@ const { DATABASE_URL, REDIS_URL, PORT, HOST } = settings.data;
 
 const db = connect(DATABASE_URL);
 const traces = openTraceQueue({ url: REDIS_URL });
-const app = createGateway({ db, providers: readProviders(process.env), traces, logger: true });
+const breakers = openBreakers({ url: REDIS_URL });
+const providers = readProviders(process.env);
+const app = createGateway({ db, providers, traces, breakers, logger: true });
 app.addHook("onClose", async () => {
+  breakers.close();
   await Promise.all([db.$client.end(), traces.close()]);
 });
 

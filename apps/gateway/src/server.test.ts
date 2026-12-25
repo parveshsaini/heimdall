@@ -23,6 +23,8 @@ let url: string;
 /** What every gateway here put in the queue. */
 const traces: Trace[] = [];
 const queue = { add: (trace: Trace) => void traces.push(trace) };
+/** Always closed. Most tests here have only one provider, which fails on purpose. */
+const breakers = { choose: async () => ({ place: 0, halfOpen: false }), report: () => {} };
 const cleanUps: (() => unknown)[] = [];
 
 beforeAll(async () => {
@@ -74,6 +76,7 @@ function createTestGateway(providerUrl: string, { timeLimit = 60_000, ...options
     db: database.db,
     providers: [fake(providerUrl)],
     traces: queue,
+    breakers,
     timeLimits: { attempt: timeLimit, total: timeLimit },
     ...options,
   });
@@ -183,6 +186,7 @@ test("a model asked for by name answers itself, and any other name gets the firs
   const app = createGateway({
     db: database.db,
     traces: queue,
+    breakers,
     providers: [fake(server, "first"), fake(server, "second")],
   });
   cleanUps.push(() => app.close());
