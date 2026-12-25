@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { migrate } from "./database.ts";
 import { apiKeys, teams } from "./schema.ts";
-import { createTeam, hashKey } from "./teams.ts";
+import { createTeam, findTeam, hashKey, saveRoute } from "./teams.ts";
 import { createTestDatabase } from "./testing.ts";
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -33,6 +33,33 @@ test("leaves no team behind when its key can't be saved", async () => {
 
 test("refuses a negative budget, even if the caller forgot to check", async () => {
   await expect(createTeam(database.db, { budgetMicroInr: -1 })).rejects.toThrow();
+});
+
+test("finds a team with its own routes, and with none", async () => {
+  const [plain, busy] = [await createTeam(database.db, {}), await createTeam(database.db, {})];
+  const teamId = (await findTeam(database.db, busy))?.id ?? "";
+  await saveRoute(database.db, { teamId, name: "chat", policy: "fastest" });
+  await saveRoute(database.db, { teamId, name: "default", policy: "fastest" });
+  await saveRoute(database.db, { teamId, name: "chat", policy: "cheapest" });
+
+  expect((await findTeam(database.db, plain))?.routes).toEqual(new Map());
+  expect(await findTeam(database.db, busy)).toEqual({
+    id: teamId,
+    routes: new Map([
+      ["chat", "cheapest"],
+      ["default", "fastest"],
+    ]),
+  });
+  expect(await findTeam(database.db, "nobody")).toBeUndefined();
+});
+
+test("refuses a policy that doesn't exist, even if the caller forgot to check", async () => {
+  const team = await findTeam(database.db, await createTeam(database.db, {}));
+  const policy = "luckiest" as "cheapest";
+
+  await expect(
+    saveRoute(database.db, { teamId: team?.id ?? "", name: "chat", policy }),
+  ).rejects.toThrow();
 });
 
 test("updating the tables twice changes nothing", async () => {

@@ -69,6 +69,11 @@ test("saves every field, and takes the event out of the queue", async () => {
   startWorker();
   const trace = newTrace({
     requestedModel: "auto",
+    route: "default",
+    attempts: [
+      { provider: "gemini", model: "x", reason: "fastest", error: "gemini hung up", durationMs: 3 },
+      { provider: "openai", model: "gpt-6-luna", reason: "fallback", durationMs: 9 },
+    ],
     provider: "openai",
     model: "gpt-6-luna",
     stream: true,

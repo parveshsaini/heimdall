@@ -1,38 +1,34 @@
-import { expect, test, vi } from "vitest";
-import { chat, codeWord, createTeam, defaults, http, user } from "./client.ts";
+import { expect, test } from "vitest";
+import {
+  chat,
+  codeWord,
+  createTeam,
+  defaults,
+  findTrace,
+  http,
+  lookUpTrace,
+  user,
+} from "./client.ts";
 import { bothWays } from "./scenarios.ts";
-
-function lookUp(key: string, id: string) {
-  return http(`/api/traces/${id}`, { headers: { authorization: `Bearer ${key}` } });
-}
-
-/** Waits a little, because a request is recorded after its reply. */
-async function findTrace(key: string, id: string) {
-  return vi.waitFor(
-    async () => {
-      const response = await lookUp(key, id);
-      expect(response.status, "a request can be looked up within a few seconds").toBe(200);
-      return response.json();
-    },
-    { timeout: 5000, interval: 100 },
-  );
-}
 
 /** Sends a request to its end, and returns its ID and what came back. */
 async function send(key: string, params: Record<string, unknown> | string) {
   const response = await chat(key, params);
   const id = response.headers.get("x-request-id") ?? "";
   expect(id).toMatch(/\S/);
-  return { id, status: response.status, reply: await response.text() };
+  const reply = await response.text();
+  // A stream can spread one word over several pieces.
+  const text = Array.from(reply.matchAll(/"content":"([^"]*)"/g), ([, piece]) => piece).join("");
+  return { id, status: response.status, reply, text };
 }
 
 test.each(bothWays)("shows who answered and how it went, $way", async ({ stream }) => {
   const key = await createTeam();
   const word = codeWord();
   const messages = [user(`Repeat this word and nothing else: ${word}`)];
-  const { id, status, reply } = await send(key, { messages, stream });
+  const { id, status, text } = await send(key, { messages, stream });
   expect(status).toBe(200);
-  expect(reply.toLowerCase()).toContain(word);
+  expect(text.toLowerCase()).toContain(word);
   const trace = await findTrace(key, id);
 
   expect(trace).toMatchObject({
@@ -70,7 +66,12 @@ test("a refused request is recorded as well", async () => {
   const { id, status } = await send(key, { messages: [] });
   expect(status).toBe(400);
 
-  expect(await findTrace(key, id)).toMatchObject({ status: 400, provider: null, model: null });
+  expect(await findTrace(key, id)).toMatchObject({
+    status: 400,
+    provider: null,
+    model: null,
+    attempts: [],
+  });
 });
 
 test("only the team that sent a request can see it", async () => {
@@ -78,14 +79,14 @@ test("only the team that sent a request can see it", async () => {
   const { id } = await send(key, "Say hello");
   await findTrace(key, id);
 
-  expect((await lookUp(await createTeam(), id)).status).toBe(404);
-  expect((await lookUp("not-a-key", id)).status).toBe(401);
+  expect((await lookUpTrace(await createTeam(), id)).status).toBe(404);
+  expect((await lookUpTrace("not-a-key", id)).status).toBe(401);
   expect((await http(`/api/traces/${id}`)).status).toBe(401);
 });
 
 test.each(["00000000-0000-4000-8000-000000000000", "nonsense", "%00"])(
   "an ID that nobody has gets a 404: %s",
   async (id) => {
-    expect((await lookUp(await createTeam(), id)).status).toBe(404);
+    expect((await lookUpTrace(await createTeam(), id)).status).toBe(404);
   },
 );

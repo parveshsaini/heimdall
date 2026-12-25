@@ -1,6 +1,7 @@
 import type { Database } from "@tomato/db";
 import fastify, { type FastifyError } from "fastify";
 import { evalHooks } from "./eval-hooks.ts";
+import { routes } from "./routes.ts";
 import { traces } from "./traces.ts";
 
 type Options = {
@@ -24,6 +25,7 @@ export function createControlPlane({ db, evalHooksEnabled, logger = false }: Opt
   app.get("/health", () => ({ status: "ok" }));
 
   app.register(traces, { db });
+  app.register(routes, { db });
   if (evalHooksEnabled) app.register(evalHooks, { db });
   return app;
 }

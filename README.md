@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It can use OpenAI and Gemini, but the live site stays on a fake LLM until spending can be limited. Every request leaves a trace that its team can look up. Fallback, limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI and Gemini, and when one fails, the other answers. The live site stays on a fake LLM until spending can be limited. Every request leaves a trace that its team can look up. Limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
 
 ## Try it
 
@@ -15,7 +15,7 @@ cp .env.example .env
 pnpm dev
 ```
 
-This runs every service on http://localhost:3000, with a fake LLM that repeats what it is told. In another terminal, create a team and use its key:
+This runs every service on http://localhost:3000, with a fake LLM that repeats what it is told. It stands in for every provider, as `mock-gpt-6-luna` and `mock-gemini-3.5-flash-lite`. In another terminal, create a team and use its key:
 
 ```sh
 curl -X POST localhost:3000/api/eval/team
@@ -31,9 +31,36 @@ The official OpenAI libraries work too. Set the base URL to `http://localhost:30
 curl localhost:3000/api/traces/<id> -H "Authorization: Bearer <api_key>"
 ```
 
-It shows who answered, how long it took, the token counts, and why it failed if it did. A `status` of 499 means that the caller left. It never shows what was said, because we don't store that. A new request takes about a second to appear.
+It shows who answered, how long it took, the token counts, and why it failed if it did. `attempts` lists every provider we tried, why, and what went wrong. A `status` of 499 means that the caller left. It never shows what was said, because we don't store that. A new request takes about a second to appear.
 
-**With real models:** put `OPENAI_API_KEY` and `GEMINI_API_KEY` in `.env` and run `pnpm dev real`. This costs money. Set `model` to choose who answers: `gpt-6-luna` or `gemini-3.5-flash-lite`. Any other name, such as `auto`, goes to the first.
+**With real models:** put `OPENAI_API_KEY` and `GEMINI_API_KEY` in `.env` and run `pnpm dev real`. This costs money.
+
+## Who answers
+
+`model` in the request decides who is asked first:
+
+| `model` | First choice |
+|---|---|
+| A real model: `gpt-6-luna` or `gemini-3.5-flash-lite` | That model |
+| The name of one of your routes, such as `support-chat` | What that route prefers |
+| Anything else, such as `auto` | What your route `default` prefers |
+
+**Routes:** give each use case a name, and choose what it prefers: `cheapest`, `fastest` or `best-quality`. A new team has only `default`, which prefers the cheapest.
+
+```sh
+curl -X PUT localhost:3000/api/routes/support-chat -H "Authorization: Bearer <api_key>" -d '{"policy": "fastest"}'
+curl localhost:3000/api/routes -H "Authorization: Bearer <api_key>"
+```
+
+**When a provider fails,** the next one in the same order takes over, and `model` in the reply says who answered. Once the first words of a stream are sent we can't switch any more, so a stream that breaks off ends with an error.
+
+| What the provider does | What we do |
+|---|---|
+| Answers with a 5xx, or the connection breaks | Try it once more after about 250 ms, then the next one |
+| Is silent for 10 seconds, answers with a 429, or refuses our key | Ask the next one at once |
+| Answers with a 400, or with nothing at all | Ask one other. If it agrees, that is the reply |
+
+**Try it:** the header `X-Tomato-Chaos: fail-provider=openai` makes us treat OpenAI as failing for that request. `fail-provider=openai,gemini` fails both, and gives a 503.
 
 ## Run the checks
 
@@ -66,7 +93,7 @@ These call a gateway from outside, as a client would, and print a score for each
 pnpm contract https://your-gateway.example.com
 ```
 
-Add area names to run only those, such as `pnpm contract <url> routing limits`. The areas are the `*.contract.ts` files in [tests/contract](tests/contract). A full run sends about 240 short requests and takes a little over a minute, because one test waits for a rate limit to clear.
+Add area names to run only those, such as `pnpm contract <url> routing limits`. The areas are the `*.contract.ts` files in [tests/contract](tests/contract). A full run sends about 280 short requests and takes a little over a minute, because one test waits for a rate limit to clear.
 
 | Instead of a URL | Tests |
 |---|---|
@@ -84,8 +111,8 @@ Add `--model gemini-3.5-flash-lite` to choose which model answers.
 
 | Name | Port | What it does |
 |---|---|---|
-| `gateway` | 4000 | Answers `/v1/chat/completions`. `/health` says whether it is running. Uses the fake LLM if `MOCK_PROVIDER_URL` is set, otherwise the real providers |
-| `control-plane` | 4001 | Creates teams and API keys, for now only through the two test endpoints. Shows traces |
+| `gateway` | 4000 | Answers `/v1/chat/completions`. `/health` says whether it is running. Uses the real providers, unless `MOCK_PROVIDER_URL` is set. Then the fake LLM takes the place of all of them |
+| `control-plane` | 4001 | Creates teams and API keys, for now only through the two test endpoints. Keeps routes and shows traces |
 | `trace-worker` | none | Moves traces from the queue in Redis to Postgres. While it is stopped, they wait |
 | `mock-provider` | 4010 | The fake LLM. It speaks OpenAI's format, costs nothing, and repeats what it was sent |
 

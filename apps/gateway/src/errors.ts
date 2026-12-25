@@ -22,7 +22,15 @@ export class ApiError extends Error {
 }
 
 /** A provider gave no usable answer. The message is for our log, so it must never quote a reply. */
-export class ProviderError extends Error {}
+export class ProviderError extends Error {
+  /** A brief fault, so the same provider may well answer a moment later. */
+  readonly mayPass: boolean;
+
+  constructor(message: string, details: { mayPass?: boolean; cause?: unknown } = {}) {
+    super(message, { cause: details.cause });
+    this.mayPass = details.mayPass ?? false;
+  }
+}
 
 /** Decides what a caller may know about an error. */
 export function toApiError(error: unknown): ApiError {

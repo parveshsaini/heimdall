@@ -1,14 +1,12 @@
-import { type Database, findTeam, findTrace } from "@tomato/db";
-import { readBearer } from "@tomato/shared/bearer";
+import { type Database, findTrace } from "@tomato/db";
 import type { FastifyPluginCallback } from "fastify";
 import { z } from "zod";
+import { refusal, requireTeam } from "./team.ts";
 
 /** Shows a team what happened to one of its requests. */
 export const traces: FastifyPluginCallback<{ db: Database }> = (app, { db }, done) => {
   app.get<{ Params: { id: string } }>("/api/traces/:id", async (request) => {
-    const key = readBearer(request.headers.authorization);
-    const team = key && (await findTeam(db, key));
-    if (!team) throw refusal(401, "Send your team's API key as `Authorization: Bearer <key>`");
+    const team = await requireTeam(db, request);
 
     // Both the ID in the reply and the one in its header work.
     const { success, data: id } = z.uuid().safeParse(request.params.id.replace("chatcmpl-", ""));
@@ -20,6 +18,14 @@ export const traces: FastifyPluginCallback<{ db: Database }> = (app, { db }, don
       id: trace.id,
       started_at: trace.startedAt,
       requested_model: trace.requestedModel,
+      route: trace.route,
+      attempts: (trace.attempts ?? []).map(({ provider, model, reason, error, durationMs }) => ({
+        provider,
+        model,
+        reason,
+        error: error ?? null,
+        duration_ms: durationMs,
+      })),
       provider: trace.provider,
       model: trace.model,
       stream: trace.stream,
@@ -33,7 +39,3 @@ export const traces: FastifyPluginCallback<{ db: Database }> = (app, { db }, don
   });
   done();
 };
-
-function refusal(statusCode: number, message: string) {
-  return Object.assign(new Error(message), { statusCode });
-}

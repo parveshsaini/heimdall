@@ -11,6 +11,7 @@
     "migrate": "node --env-file-if-exists=../../.env src/migrate.ts"
   },
   "dependencies": {
+    "@tomato/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.23.1"
   },

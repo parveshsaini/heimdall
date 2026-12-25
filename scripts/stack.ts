@@ -5,7 +5,7 @@ import { pipeline } from "node:stream";
 import type { Database } from "@tomato/db";
 import { openTraceQueue, type QueueAddress } from "@tomato/shared/trace-queue";
 import { createControlPlane } from "../apps/control-plane/src/server.ts";
-import type { Providers } from "../apps/gateway/src/providers.ts";
+import { fakeProviders, type RankedProvider } from "../apps/gateway/src/providers.ts";
 import { createGateway } from "../apps/gateway/src/server.ts";
 import { createMockProvider } from "../apps/mock-provider/src/server.ts";
 import { startTraceWorker } from "../apps/trace-worker/src/worker.ts";
@@ -16,7 +16,7 @@ type Options = {
   queue: QueueAddress;
   port?: number;
   logger?: boolean;
-  providers?: Providers;
+  providers?: RankedProvider[];
 };
 
 /**
@@ -28,11 +28,11 @@ export async function startStack(db: Database, options: Options) {
   const apiKey = randomUUID();
   const mock = createMockProvider(apiKey);
   await new Promise<void>((ready) => mock.listen(0, host, ready));
-  const fake = { name: "mock", url: `${urlOf(mock.address())}/v1`, apiKey, model: "mock-1" };
+  const { providers = fakeProviders(`${urlOf(mock.address())}/v1`, apiKey) } = options;
 
   const traces = openTraceQueue(queue);
   const traceWorker = startTraceWorker({ db, queue });
-  const gateway = createGateway({ db, providers: options.providers ?? [fake], traces, logger });
+  const gateway = createGateway({ db, providers, traces, logger });
   const controlPlane = createControlPlane({ db, evalHooksEnabled: true, logger });
   await Promise.all([gateway.listen({ port: 0, host }), controlPlane.listen({ port: 0, host })]);
 
