@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createTeam, findTeam, findTrace } from "@tomato/db";
 import { createTestDatabase } from "@tomato/db/testing";
+import type { Spend } from "@tomato/shared/spend-queue";
 import { createTestQueue } from "@tomato/shared/testing";
 import type { Trace } from "@tomato/shared/trace-queue";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { startTraceWorker } from "./worker.ts";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { startSpendWorker, startTraceWorker } from "./worker.ts";
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let queue: Awaited<ReturnType<typeof createTestQueue>>;
@@ -71,7 +72,10 @@ test("saves every field, and takes the event out of the queue", async () => {
     requestedModel: "auto",
     route: "default",
     attempts: [
-      { provider: "gemini", model: "x", reason: "fastest", error: "gemini hung up", durationMs: 3 },
+      {
+        ...{ provider: "gemini", model: "x", reason: "fastest", error: "gemini hung up" },
+        ...{ durationMs: 3, costMicroInr: 5, estimated: true },
+      },
       { provider: "openai", model: "gpt-6-luna", reason: "fallback", durationMs: 9 },
     ],
     provider: "openai",
@@ -81,6 +85,7 @@ test("saves every field, and takes the event out of the queue", async () => {
     firstTokenMs: 0,
     promptTokens: 7,
     completionTokens: 3,
+    costMicroInr: 900,
   });
   await send(trace);
   await expectSaved(trace);
@@ -199,4 +204,59 @@ test("stops quickly when Redis can't be reached", async () => {
   await worker.close();
 
   expect(performance.now() - start).toBeLessThan(5000);
+});
+
+describe("spend", () => {
+  function startWorker() {
+    const worker = startSpendWorker({ db: database.db, queue: queue.address, retryAfter: 200 });
+    cleanUps.push(() => worker.close());
+  }
+
+  const newSpend = (fields: Partial<Spend> = {}): Spend => ({
+    ...{ requestId: randomUUID(), attempt: 1, teamId, startedAt: new Date("2026-12-24T10:00Z") },
+    ...{ provider: "openai", model: "gpt-6-luna", inputTokens: 17, cachedTokens: 3 },
+    ...{ cacheWriteTokens: 2, outputTokens: 15, estimated: false, usdToInr: 93, costMicroInr: 856 },
+    ...fields,
+  });
+
+  const send = (event: unknown) =>
+    queue.redis.xAdd(queue.address.name, "*", { spend: JSON.stringify(event) });
+
+  async function saved(...spend: Spend[]) {
+    const { rows } = await database.db.$client.query(
+      `SELECT provider, model, attempt, estimated, team_id AS "teamId", request_id AS "requestId",
+              started_at AS "startedAt", input_tokens AS "inputTokens", usd_to_inr AS "usdToInr",
+              cached_tokens AS "cachedTokens", cache_write_tokens AS "cacheWriteTokens",
+              output_tokens AS "outputTokens", cost_micro_inr::float8 AS "costMicroInr"
+       FROM usage_ledger WHERE request_id = ANY($1) ORDER BY cost_micro_inr`,
+      [spend.map(({ requestId }) => requestId)],
+    );
+    return rows;
+  }
+
+  test("reaches the ledger with every field, and once although it was sent twice", async () => {
+    const first = newSpend();
+    const second = { ...first, attempt: 2, estimated: true, costMicroInr: 1000 };
+    for (const event of [first, second, first]) await send(event);
+    startWorker();
+
+    await vi.waitFor(async () => expect(await waiting()).toBe(0), { timeout: 5000 });
+    expect(await saved(first)).toEqual([first, second]);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  test("that Postgres refuses is in the log as a whole, and the rest is saved", async () => {
+    const [before, after] = [newSpend(), newSpend()];
+    const broken = newSpend({ teamId: randomUUID(), costMicroInr: 4321 });
+    for (const event of [before, broken, after]) await send(event);
+    startWorker();
+
+    await vi.waitFor(async () => expect(await waiting()).toBe(0), { timeout: 5000 });
+    expect(await saved(before, broken, after)).toHaveLength(2);
+    expect(log).toHaveBeenCalledTimes(1);
+    // So that it can still be added by hand.
+    for (const part of [broken.requestId, broken.teamId, "4321"]) {
+      expect(log.mock.calls.join()).toContain(part);
+    }
+  });
 });
