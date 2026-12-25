@@ -1,0 +1,94 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { createClient } from "@redis/client";
+import { z } from "zod";
+
+/** What we keep about a request: names and numbers, and never what was said. */
+export const trace = z.object({
+  /** The request's own ID. */
+  id: z.uuid(),
+  /** Missing if the key was wrong. */
+  teamId: z.uuid().optional(),
+  startedAt: z.coerce.date(),
+  requestedModel: z.string().optional(),
+  /** Who answered, or failed to. Missing if the request never got that far. */
+  provider: z.string().optional(),
+  model: z.string().optional(),
+  stream: z.boolean().optional(),
+  /** The HTTP status. A stream that broke off counts as failed, and 499 means the caller left. */
+  status: z.int(),
+  error: z.string().optional(),
+  durationMs: z.int(),
+  /** Until the first text or tool call. Only for streams. */
+  firstTokenMs: z.int().optional(),
+  promptTokens: z.int().optional(),
+  completionTokens: z.int().optional(),
+});
+
+export type Trace = z.output<typeof trace>;
+
+export type QueueAddress = {
+  url: string;
+  /** Another name for each test, so that they don't read each other's traces. */
+  name?: string;
+};
+
+/** Where the queue is, if nobody says otherwise. A Redis stream, so nothing is lost on the way. */
+export const defaultName = "traces";
+
+/** How many traces wait in our memory while Redis is away. */
+const maxInMemory = 1000;
+
+/** How many wait in Redis while the worker is away. About 40 MB. */
+const maxInRedis = 100_000;
+
+// Redis can also drop the oldest by itself, but then nobody would know.
+const addUnlessFull = `
+  if redis.call("XLEN", KEYS[1]) >= ${maxInRedis} then
+    return redis.error_reply("The queue is full")
+  end
+  return redis.call("XADD", KEYS[1], "*", "trace", ARGV[1])`;
+
+/** The gateway's end of the queue. Never throws and never makes anyone wait. */
+export function openTraceQueue({ url, name = defaultName }: QueueAddress) {
+  const redis = createClient({ url });
+  // Without this, losing Redis would crash us. The client keeps trying by itself.
+  redis.on("error", (error) => console.error("Can't reach Redis:", error.message));
+  // Only fails if we close before Redis was ever there.
+  redis.connect().catch(() => {});
+
+  let waiting = 0;
+  let dropped = 0;
+
+  /** Until Redis has the trace. While Redis is away, the client holds on to it. */
+  async function send(trace: Trace) {
+    // The client has a limit of its own, but its greeting to Redis counts too. So once it is full,
+    // it stumbles when Redis returns, and reports traces as lost that weren't.
+    if (waiting >= maxInMemory) throw new Error("Too many are waiting for Redis");
+    waiting++;
+    try {
+      await redis.eval(addUnlessFull, { keys: [name], arguments: [JSON.stringify(trace)] });
+    } finally {
+      waiting--;
+    }
+  }
+
+  return {
+    add(trace: Trace) {
+      send(trace).catch((error) => {
+        dropped++;
+        console.error(`Dropped a trace, ${dropped} so far:`, error.message);
+      });
+    },
+    /** How many traces were lost since we started. */
+    get dropped() {
+      return dropped;
+    },
+    /** Sends what still waits, but doesn't let a missing Redis hold up a restart. */
+    async close() {
+      await Promise.race([redis.close(), sleep(1000, null, { ref: false })]);
+      redis.destroy();
+    },
+  };
+}
+
+export type TraceQueue = Pick<ReturnType<typeof openTraceQueue>, "add">;

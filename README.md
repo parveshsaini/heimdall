@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It can use OpenAI and Gemini, but the live site stays on a fake LLM until spending can be limited. Fallback, limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It can use OpenAI and Gemini, but the live site stays on a fake LLM until spending can be limited. Every request leaves a trace that its team can look up. Fallback, limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
 
 ## Try it
 
@@ -25,6 +25,14 @@ curl localhost:3000/v1/chat/completions -H "Authorization: Bearer <api_key>" \
 
 The official OpenAI libraries work too. Set the base URL to `http://localhost:3000/v1`. The key is shown only once, because we store just its hash.
 
+**What happened to a request?** Look it up with your key and its ID, which is the `id` in the reply and the header `x-request-id`:
+
+```sh
+curl localhost:3000/api/traces/<id> -H "Authorization: Bearer <api_key>"
+```
+
+It shows who answered, how long it took, the token counts, and why it failed if it did. A `status` of 499 means that the caller left. It never shows what was said, because we don't store that. A new request takes about a second to appear.
+
 **With real models:** put `OPENAI_API_KEY` and `GEMINI_API_KEY` in `.env` and run `pnpm dev real`. This costs money. Set `model` to choose who answers: `gpt-6-luna` or `gemini-3.5-flash-lite`. Any other name, such as `auto`, goes to the first.
 
 ## Run the checks
@@ -33,7 +41,7 @@ The official OpenAI libraries work too. Set the base URL to `http://localhost:30
 pnpm check
 ```
 
-Docker runs Postgres on port 5440. Each test file that needs it creates its own database there and deletes it afterwards, so your data is safe.
+Docker runs Postgres on port 5440 and Redis on port 6390. Each test file that needs them uses its own database and queue there and deletes them afterwards, so your data is safe.
 
 `pnpm check` runs these six at the same time. CI runs the same command on every pull request.
 
@@ -42,7 +50,7 @@ Docker runs Postgres on port 5440. Each test file that needs it creates its own 
 | `pnpm lint` | Formatting and common mistakes, such as a forgotten `await` |
 | `pnpm types` | Types |
 | `pnpm secrets` | No file contains a key or password |
-| `pnpm test` | Unit tests, and tests against the real Postgres |
+| `pnpm test` | Unit tests, and tests against the real Postgres and Redis |
 | `pnpm contract:fake` | The compatibility tests below, against the fake LLM alone |
 | `pnpm contract:local` | The contract tests for what is built so far, against every service together |
 
@@ -77,7 +85,8 @@ Add `--model gemini-3.5-flash-lite` to choose which model answers.
 | Name | Port | What it does |
 |---|---|---|
 | `gateway` | 4000 | Answers `/v1/chat/completions`. `/health` says whether it is running. Uses the fake LLM if `MOCK_PROVIDER_URL` is set, otherwise the real providers |
-| `control-plane` | 4001 | Creates teams and API keys. For now, only through the two test endpoints |
+| `control-plane` | 4001 | Creates teams and API keys, for now only through the two test endpoints. Shows traces |
+| `trace-worker` | none | Moves traces from the queue in Redis to Postgres. While it is stopped, they wait |
 | `mock-provider` | 4010 | The fake LLM. It speaks OpenAI's format, costs nothing, and repeats what it was sent |
 
 **Test endpoints:** `/api/eval/team` and `/api/eval/providers` need no login, so they return a 404 unless `EVAL_HOOKS_ENABLED` is `true`. Every setting of a team is optional. Without one there is no limit, while `0` allows nothing.

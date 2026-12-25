@@ -14,6 +14,9 @@ importers:
       '@tomato/db':
         specifier: workspace:*
         version: link:packages/db
+      '@tomato/shared':
+        specifier: workspace:*
+        version: link:packages/shared
       '@types/node':
         specifier: ^24.19.5
         version: 24.19.5
@@ -70,6 +73,21 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
 
+  apps/trace-worker:
+    dependencies:
+      '@redis/client':
+        specifier: ^6.4.0
+        version: 6.4.0
+      '@tomato/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@tomato/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/db:
     dependencies:
       drizzle-orm:
@@ -88,15 +106,24 @@ importers:
 
   packages/shared:
     dependencies:
+      '@redis/client':
+        specifier: ^6.4.0
+        version: 6.4.0
       fastify:
         specifier: ^5.12.10
         version: 5.12.10
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   tests/contract:
     devDependencies:
       '@tomato/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@tomato/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       openai:
         specifier: ^7.82.1
         version: 7.82.1(zod@4.6.7)
@@ -663,6 +690,18 @@ packages:
 
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
+
+  '@redis/client@6.4.0':
+    resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
+    engines: {node: '>= 20.0.0'}
+    peerDependencies:
+      '@node-rs/xxhash': ^1.1.0
+      '@opentelemetry/api': '>=1 <2'
+    peerDependenciesMeta:
+      '@node-rs/xxhash':
+        optional: true
+      '@opentelemetry/api':
+        optional: true
 
   '@rolldown/binding-android-arm-eabi@1.5.1':
     resolution: {integrity: sha512-ZGJ1GJMeVhFHiNbnHbct7YzanG2lBXfP1hiKVck278QOe2jQhPttXQ+euA1UbwrR9QgL057bMzJZVICpFnbXAQ==}
@@ -2094,6 +2133,8 @@ snapshots:
   '@oxc-project/types@0.163.0': {}
 
   '@pinojs/redact@0.4.0': {}
+
+  '@redis/client@6.4.0': {}
 
   '@rolldown/binding-android-arm-eabi@1.5.1':
     optional: true

@@ -18,7 +18,7 @@
     "test": "vitest run",
     "contract": "node --env-file-if-exists=.env tests/contract/run.ts",
     "contract:fake": "pnpm contract fake",
-    "contract:local": "pnpm contract local gateway hooks",
+    "contract:local": "pnpm contract local gateway hooks traces",
     "dev": "node --env-file-if-exists=.env scripts/dev.ts",
     "fix": "biome check --write",
     "prepare": "git config core.hooksPath .githooks || exit 0"
@@ -26,6 +26,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
     "@tomato/db": "workspace:*",
+    "@tomato/shared": "workspace:*",
     "@types/node": "^24.19.5",
     "secretlint": "^15.1.0",
     "typescript": "^7.1.2",

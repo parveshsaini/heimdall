@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fastify from "fastify";
 import { type ChatOptions, chat } from "./chat.ts";
 import { ApiError, toApiError } from "./errors.ts";
+import { traceError } from "./trace.ts";
 
 export function createGateway({ logger = false, ...options }: ChatOptions & { logger?: boolean }) {
   const app = fastify({
@@ -30,6 +31,8 @@ export function createGateway({ logger = false, ...options }: ChatOptions & { lo
     // For a body that is too long, Fastify hangs up. The caller, still sending, would never see why.
     reply.removeHeader("connection");
     if (shown.status >= 500) request.log.error(error);
+    // Only chat requests have one.
+    if (request.trace) traceError(request.trace, error);
     return reply.status(shown.status).send(shown.body);
   });
 

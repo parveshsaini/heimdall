@@ -21,6 +21,9 @@ x-database: &database
   DATABASE_URL: postgres://postgres@postgres/tomato
   PGPASSWORD: ${POSTGRES_PASSWORD:?}
 
+x-redis: &redis
+  REDIS_URL: redis://redis
+
 services:
   # The only service that publishes a port. Docker opens published ports to the whole internet,
   # past the server's own firewall.
@@ -45,7 +48,7 @@ services:
     <<: *service
     command: [node, apps/gateway/src/main.ts]
     environment:
-      <<: *database
+      <<: [*database, *redis]
       MOCK_PROVIDER_URL: http://mock-provider:4010/v1
       MOCK_API_KEY: &mock-key internal
     depends_on:
@@ -68,6 +71,15 @@ services:
     healthcheck:
       <<: *health
       test: node --eval 'if (!(await fetch("http://127.0.0.1:4001/health")).ok) throw "unhealthy"'
+    mem_limit: 256m
+
+  trace-worker:
+    <<: *service
+    command: [node, apps/trace-worker/src/main.ts]
+    environment:
+      <<: [*database, *redis]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
     mem_limit: 256m
 
   # The fake LLM. Only the gateway can reach it, so its key is no secret.
@@ -101,6 +113,21 @@ services:
       start_interval: 1s
     mem_limit: 1g
 
+  # Holds the queue. No password, because only our own services can reach it.
+  redis:
+    image: redis:8.12.2-alpine
+    restart: unless-stopped
+    # On disk too, so what waits survives a restart. When its memory is full, it refuses new data
+    # instead of throwing out old data.
+    command: redis-server --appendonly yes --maxmemory 128mb
+    volumes: ["redis:/data"]
+    healthcheck:
+      test: redis-cli ping | grep PONG
+      start_period: 1m
+      start_interval: 1s
+    mem_limit: 256m
+
 volumes:
   caddy-data:
   postgres:
+  redis:

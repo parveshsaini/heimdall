@@ -40,3 +40,22 @@ export const apiKeys = pgTable(
   },
   (table) => [check("api_keys_rpm_not_negative", sql`${table.requestsPerMinute} >= 0`)],
 );
+
+/** One row per request, written by the trace worker. Names and numbers, never what was said. */
+export const traces = pgTable("traces", {
+  /** The request's own ID, so an event that arrives twice makes one row. */
+  id: uuid().primaryKey(),
+  /** Null if the key was wrong. */
+  teamId: uuid("team_id").references(() => teams.id),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  requestedModel: text("requested_model"),
+  provider: text(),
+  model: text(),
+  stream: boolean(),
+  status: integer().notNull(),
+  error: text(),
+  durationMs: integer("duration_ms").notNull(),
+  firstTokenMs: integer("first_token_ms"),
+  promptTokens: integer("prompt_tokens"),
+  completionTokens: integer("completion_tokens"),
+});

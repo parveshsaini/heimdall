@@ -41,3 +41,11 @@ One line for each choice someone might question. Newest last.
 | `seed` and the two penalties are dropped | Passing them on | They are only hints, and no provider takes all three. GPT-6 Luna answers a penalty with a 500 |
 | Tool calls go to Gemini with Google's placeholder signature | Giving callers the real one to send back | Most clients would lose it, and a conversation may have started with another provider |
 | The fake LLM is used only when its address is set | Using it whenever a key is missing | A lost key must stop the gateway, not put made-up answers on the live site |
+| Traces go through a queue in Redis, and a worker of their own saves them | Writing them to Postgres during the request | No request ever waits for its trace to be saved |
+| Redis Streams as the queue | A plain Redis list, or Kafka | An event stays until it is saved, so a crash of the worker loses nothing. Kafka would be another system to run |
+| Without Redis, a thousand traces wait in memory, then new ones are dropped and counted | Failing requests, or keeping them all | An answer matters more than its record, and memory has an end |
+| A trace holds names and numbers, and never what was said | Storing messages as well | They can hold personal data, and we can't remove that yet. Error messages stay out too, because they can quote the caller |
+| A stream that breaks off is recorded as a 503, although its caller first saw a 200 | The status that was sent | The error rate would hide exactly the failures that callers notice most |
+| Teams look up traces with their own API key | A separate login | It needs nothing new, and one team can't see another's |
+| Redis has no password | One in the server's settings | Only our own containers can reach it, and it holds no secrets |
+| Our own trace table and screens | Langfuse, a ready-made tool for LLM traces | Hosting it takes at least 4 cores and 16 GB of memory, and our server has 2 and 4. Its free cloud plan is small and would send our records to another company. If we want it later, it can read from the same queue |

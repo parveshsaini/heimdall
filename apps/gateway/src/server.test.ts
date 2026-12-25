@@ -1,11 +1,12 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect as openSocket } from "node:net";
 import { json } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { connect, createTeam, type Database } from "@tomato/db";
 import { createTestDatabase } from "@tomato/db/testing";
 import { createMockProvider } from "@tomato/mock-provider";
+import type { Trace } from "@tomato/shared/trace-queue";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { createGateway } from "./server.ts";
 
@@ -19,6 +20,9 @@ let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let key: string;
 /** The usual gateway, in front of the fake LLM. */
 let url: string;
+/** What every gateway here put in the queue. */
+const traces: Trace[] = [];
+const queue = { add: (trace: Trace) => void traces.push(trace) };
 const cleanUps: (() => unknown)[] = [];
 
 beforeAll(async () => {
@@ -62,7 +66,7 @@ type Options = { db?: Database; timeLimit?: number; logger?: boolean };
 
 function createTestGateway(providerUrl: string, options: Options) {
   const provider = { name: "fake", url: providerUrl, apiKey: providerKey, model: "fake-1" };
-  return createGateway({ db: database.db, providers: [provider], ...options });
+  return createGateway({ db: database.db, providers: [provider], traces: queue, ...options });
 }
 
 async function startGateway(providerUrl: string, options: Options = {}) {
@@ -167,6 +171,7 @@ test("a model asked for by name answers itself, and any other name gets the firs
   const fake = { name: "fake", url: server, apiKey: providerKey };
   const app = createGateway({
     db: database.db,
+    traces: queue,
     providers: [
       { ...fake, model: "first" },
       { ...fake, model: "second" },
@@ -530,6 +535,197 @@ describe("when Postgres", () => {
   });
 });
 
+describe("the trace", () => {
+  const counts = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
+
+  /** Every trace of the gateway that `act` calls. There must be exactly one per request. */
+  async function tracesOf(act: () => unknown, expected = 1) {
+    const before = traces.length;
+    await act();
+    await vi.waitFor(() => expect(traces.length - before).toBeGreaterThanOrEqual(expected));
+    await sleep(50);
+    expect(traces.length - before).toBe(expected);
+    return traces.slice(before);
+  }
+  const traceOf = async (act: () => unknown) => (await tracesOf(act))[0] as Trace;
+
+  test.each(bothWays)("of an answer, $way", async ({ stream }) => {
+    const provider = await scriptedProvider(async (response) => {
+      if (!stream) {
+        const message = { role: "assistant", content: "hi" };
+        const choices = [{ message, finish_reason: "stop" }];
+        response.end(JSON.stringify({ choices, usage: counts }));
+        return;
+      }
+      response.write(chunk({ role: "assistant", content: "" }));
+      await sleep(200);
+      response.write(chunk({ content: "hi" }));
+      await sleep(200);
+      response.write(chunk({}, "stop"));
+      response.end(`data: ${JSON.stringify({ choices: [], usage: counts })}\n\n`);
+    });
+    const gateway = await startGateway(provider);
+    let id: string | null = null;
+    const trace = await traceOf(async () => {
+      const response = await chat(gateway, "hello", { fields: { stream } });
+      id = response.headers.get("x-request-id");
+      await response.text();
+    });
+
+    expect(trace).toEqual({
+      id,
+      teamId: expect.stringMatching(/^[\da-f-]{36}$/),
+      startedAt: expect.any(Date),
+      requestedModel: "auto",
+      provider: "fake",
+      model: "fake-1",
+      stream,
+      status: 200,
+      durationMs: expect.any(Number),
+      promptTokens: 3,
+      completionTokens: 1,
+      ...(stream && { firstTokenMs: expect.any(Number) }),
+    });
+    expect(trace.durationMs).toBeGreaterThan(stream ? 390 : 0);
+    if (stream) {
+      // The empty piece at the start isn't an answer yet.
+      expect(trace.firstTokenMs).toBeGreaterThan(190);
+      expect(trace.firstTokenMs).toBeLessThan(trace.durationMs - 150);
+    }
+  });
+
+  test("of a stream that calls a tool also has a time for its first piece", async () => {
+    const call = { index: 0, id: "1", type: "function", function: { name: "a", arguments: "{}" } };
+    const provider = await scriptedProvider((response) => {
+      response.write(chunk({ role: "assistant", tool_calls: [call] }));
+      response.end(chunk({}, "tool_calls"));
+    });
+    const gateway = await startGateway(provider);
+    const trace = await traceOf(async () =>
+      (await chat(gateway, "hello", { fields: { stream: true } })).text(),
+    );
+
+    expect(trace).toMatchObject({ status: 200, firstTokenMs: expect.any(Number) });
+  });
+
+  test.each<[string, Extra & { body?: string }, Partial<Trace>]>([
+    [
+      "with a wrong key",
+      { headers: { authorization: "Bearer nobody" } },
+      { status: 401, error: "invalid_api_key" },
+    ],
+    ["that isn't JSON", { body: "call 9123456780" }, { status: 400 }],
+    ["with a wrong field", { fields: { messages: "9123456780" } }, { status: 400 }],
+    ["that is too long", { body: "9123456780".repeat(1_100_000) }, { status: 413 }],
+  ])("of a refused request: one %s", async (_name, { body, headers, fields }, expected) => {
+    const trace = await traceOf(async () => {
+      const sent = body
+        ? fetch(`${url}/v1/chat/completions`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${key}` },
+            body,
+          })
+        : chat(url, "hello", { headers, fields });
+      expect((await sent).status).toBe(expected.status);
+    });
+
+    expect(trace).toMatchObject(expected);
+    expect(trace.teamId === undefined).toBe(expected.status === 401);
+    expect(trace.provider).toBeUndefined();
+    expect(JSON.stringify(trace)).not.toContain("9123456780");
+  });
+
+  test.each(bothWays)("says why a provider failed, $way", async (fields) => {
+    const trace = await traceOf(() => chat(url, "[mock 500]", { fields }));
+
+    expect(trace).toMatchObject({
+      provider: "fake",
+      model: "fake-1",
+      status: 503,
+      error: "fake answered with status 500",
+    });
+    expect(trace.promptTokens).toBeUndefined();
+  });
+
+  test.each(bothWays)("never holds a provider's words, $way", async ({ stream }) => {
+    const error = { message: "We can't call 9123456780", code: null };
+    const provider = await scriptedProvider((response) =>
+      response.writeHead(400).end(JSON.stringify({ error })),
+    );
+    const gateway = await startGateway(provider);
+    const trace = await traceOf(() => chat(gateway, "9123456780", { fields: { stream } }));
+
+    expect(trace.status).toBe(400);
+    expect(JSON.stringify(trace)).not.toContain("9123456780");
+  });
+
+  test("of a stream that breaks off says it failed, although the caller first saw a 200", async () => {
+    const trace = await traceOf(async () => {
+      const response = await chat(url, "[mock drop-midway] one two three", {
+        fields: { stream: true },
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+    });
+
+    expect(trace).toMatchObject({ status: 503, error: expect.stringMatching(/^fake /) });
+  });
+
+  test.each(bothWays)("of a caller who left, $way", async ({ stream }) => {
+    const arrived = Promise.withResolvers<void>();
+    const provider = await scriptedProvider((response) => {
+      if (stream) response.write(chunk({ role: "assistant", content: "one " }));
+      arrived.resolve();
+    });
+    const gateway = await startGateway(provider);
+    const trace = await traceOf(async () => {
+      const leave = new AbortController();
+      const reply = chat(gateway, "hello", { fields: { stream }, signal: leave.signal });
+      const ended = stream ? reply : expect(reply).rejects.toThrow("aborted");
+      await arrived.promise;
+      if (stream) await (await reply).body?.getReader().read();
+      leave.abort();
+      await ended;
+    });
+
+    expect(trace).toMatchObject({ provider: "fake", status: 499 });
+    expect(trace.error).toBeUndefined();
+  });
+
+  test("of callers who hang up at the last line of a complete answer says 200", async () => {
+    const { port } = new URL(url);
+    const body = '{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}';
+    const readToLastLine = () =>
+      new Promise<void>((left) => {
+        const socket = openSocket(Number(port), "127.0.0.1", () =>
+          socket.write(
+            `POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${key}\r\n` +
+              `content-length: ${body.length}\r\n\r\n${body}`,
+          ),
+        );
+        socket.on("data", (data) => data.includes("[DONE]") && socket.resetAndDestroy());
+        socket.on("close", () => left());
+      });
+    const all = await tracesOf(() => Promise.all(Array.from({ length: 50 }, readToLastLine)), 50);
+
+    expect(all.map(({ status }) => status)).toEqual(all.map(() => 200));
+  });
+
+  test("keeps strange model names short and harmless", async () => {
+    const model = `a\0b${"é".repeat(500)}`;
+    const trace = await traceOf(() => chat(url, "hello", { fields: { model } }));
+
+    expect(trace.requestedModel).toBe(`a?b${"?".repeat(97)}`);
+  });
+
+  test("isn't made for the health check or an unknown address", async () => {
+    await tracesOf(async () => {
+      await fetch(`${url}/health`);
+      await fetch(`${url}/v1/nothing`);
+    }, 0);
+  });
+});
+
 test("a key works on the very next request", async () => {
   const fresh = await createTeam(database.db, {});
   const response = await chat(url, "hello", { headers: { authorization: `Bearer ${fresh}` } });
@@ -555,6 +751,8 @@ test("a restart lets open streams finish, and then doesn't wait around", async (
   const received = await events(response);
   const finished = performance.now();
   await closed;
+  // Its trace is in the queue by then, and not lost with the process.
+  expect(traces.at(-1)?.id).toBe(response.headers.get("x-request-id"));
 
   expect(received.at(-1)).toBe("[DONE]");
   expect(received.map((piece) => piece.choices?.[0]?.delta.content ?? "").join("")).toContain(

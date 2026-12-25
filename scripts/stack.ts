@@ -3,27 +3,36 @@ import { createServer, request as sendRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream";
 import type { Database } from "@tomato/db";
+import { openTraceQueue, type QueueAddress } from "@tomato/shared/trace-queue";
 import { createControlPlane } from "../apps/control-plane/src/server.ts";
 import type { Providers } from "../apps/gateway/src/providers.ts";
 import { createGateway } from "../apps/gateway/src/server.ts";
 import { createMockProvider } from "../apps/mock-provider/src/server.ts";
+import { startTraceWorker } from "../apps/trace-worker/src/worker.ts";
 
 const host = "127.0.0.1";
 
-type Options = { port?: number; logger?: boolean; providers?: Providers };
+type Options = {
+  queue: QueueAddress;
+  port?: number;
+  logger?: boolean;
+  providers?: Providers;
+};
 
 /**
  * Runs every service in this process, behind one address as in production. Uses the fake LLM unless
  * given other providers.
  */
-export async function startStack(db: Database, options: Options = {}) {
-  const { port = 0, logger = false } = options;
+export async function startStack(db: Database, options: Options) {
+  const { queue, port = 0, logger = false } = options;
   const apiKey = randomUUID();
   const mock = createMockProvider(apiKey);
   await new Promise<void>((ready) => mock.listen(0, host, ready));
   const fake = { name: "mock", url: `${urlOf(mock.address())}/v1`, apiKey, model: "mock-1" };
 
-  const gateway = createGateway({ db, providers: options.providers ?? [fake], logger });
+  const traces = openTraceQueue(queue);
+  const traceWorker = startTraceWorker({ db, queue });
+  const gateway = createGateway({ db, providers: options.providers ?? [fake], traces, logger });
   const controlPlane = createControlPlane({ db, evalHooksEnabled: true, logger });
   await Promise.all([gateway.listen({ port: 0, host }), controlPlane.listen({ port: 0, host })]);
 
@@ -46,6 +55,7 @@ export async function startStack(db: Database, options: Options = {}) {
       front.close();
       front.closeAllConnections();
       await Promise.all([gateway.close(), controlPlane.close()]);
+      await Promise.all([traces.close(), traceWorker.close()]);
       mock.close();
       mock.closeAllConnections();
     },
