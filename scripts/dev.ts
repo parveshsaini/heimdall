@@ -17,5 +17,5 @@ const { url } = await startStack(db, {
   logger: true,
   providers,
 });
-const llm = real ? "OpenAI and Gemini, which cost money" : "the fake LLM";
+const llm = real ? "OpenAI, Gemini and Claude, which cost money" : "the fake LLM";
 console.log(`Tomato runs on ${url}, with ${llm}. Press Ctrl+C to stop.`);

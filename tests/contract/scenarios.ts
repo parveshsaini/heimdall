@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { ask, codeWord, user } from "./client.ts";
+import { ask, chaos, codeWord, listProviders, user } from "./client.ts";
 
 type Headers = Record<string, string>;
 
@@ -76,4 +76,21 @@ export async function runAgent(
 
   const final = await ask(key, { messages: history, tools: [weatherTool], stream }, secondTurn);
   expect(final.text.toLowerCase()).toContain(word);
+}
+
+/** Finds the provider that normally answers, by failing each one until another model takes over. */
+export async function findUsualProvider(key: string) {
+  const { model } = await answerQuestion(key, false);
+  for (const name of await providers()) {
+    const substitute = (await answerQuestion(key, false, chaos(name))).model;
+    if (substitute !== model) return { name, model, substitute };
+  }
+  throw new Error("The same model answered whichever provider was failing");
+}
+
+/** An empty list would let a loop over the providers pass without testing anything. */
+export async function providers() {
+  const names = await listProviders();
+  expect(names.length).toBeGreaterThanOrEqual(2);
+  return names;
 }

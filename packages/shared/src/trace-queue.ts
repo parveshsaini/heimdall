@@ -2,11 +2,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createClient } from "@redis/client";
 import { z } from "zod";
 
-/** One call to a provider, or one we skipped because the caller asked us to treat it as failing. */
+/** One call to a provider, or one we skipped because of the chaos header or an open breaker. */
 export const attempt = z.object({
   provider: z.string(),
   model: z.string(),
-  /** Why this one: a policy, `named`, `retry` or `fallback`. */
+  /** Why this one: a policy, `named`, `retry`, `fallback`, `half-open` or `last resort`. */
   reason: z.string(),
   /** Missing if it answered. */
   error: z.string().optional(),

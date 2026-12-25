@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI and Gemini, and when one fails, the other answers. The live site stays on a fake LLM until spending can be limited. Every request leaves a trace that its team can look up. Limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. The live site stays on a fake LLM until spending can be limited. Every request leaves a trace that its team can look up. Limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
 
 ## Try it
 
@@ -15,7 +15,7 @@ cp .env.example .env
 pnpm dev
 ```
 
-This runs every service on http://localhost:3000, with a fake LLM that repeats what it is told. It stands in for every provider, as `mock-gpt-6-luna` and `mock-gemini-3.5-flash-lite`. In another terminal, create a team and use its key:
+This runs every service on http://localhost:3000, with a fake LLM that repeats what it is told. It stands in for every provider, as `mock-gpt-6-luna`, `mock-gemini-3.5-flash-lite` and `mock-claude-haiku-5-5`. In another terminal, create a team and use its key:
 
 ```sh
 curl -X POST localhost:3000/api/eval/team
@@ -33,7 +33,7 @@ curl localhost:3000/api/traces/<id> -H "Authorization: Bearer <api_key>"
 
 It shows who answered, how long it took, the token counts, and why it failed if it did. `attempts` lists every provider we tried, why, and what went wrong. A `status` of 499 means that the caller left. It never shows what was said, because we don't store that. A new request takes about a second to appear.
 
-**With real models:** put `OPENAI_API_KEY` and `GEMINI_API_KEY` in `.env` and run `pnpm dev real`. This costs money.
+**With real models:** put `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ANTHROPIC_API_KEY` in `.env` and run `pnpm dev real`. This costs money.
 
 ## Who answers
 
@@ -41,7 +41,7 @@ It shows who answered, how long it took, the token counts, and why it failed if 
 
 | `model` | First choice |
 |---|---|
-| A real model: `gpt-6-luna` or `gemini-3.5-flash-lite` | That model |
+| A real model: `gpt-6-luna`, `gemini-3.5-flash-lite` or `claude-haiku-5-5` | That model |
 | The name of one of your routes, such as `support-chat` | What that route prefers |
 | Anything else, such as `auto` | What your route `default` prefers |
 
@@ -58,9 +58,20 @@ curl localhost:3000/api/routes -H "Authorization: Bearer <api_key>"
 |---|---|
 | Answers with a 5xx, or the connection breaks | Try it once more after about 250 ms, then the next one |
 | Is silent for 10 seconds, answers with a 429, or refuses our key | Ask the next one at once |
-| Answers with a 400, or with nothing at all | Ask one other. If it agrees, that is the reply |
+| Answers with a 400 | Ask the others, because each refuses something else. If they all agree, the first 400 is the reply |
+| Answers with nothing at all | Ask one other. If it agrees, that is the reply |
 
-**Try it:** the header `X-Tomato-Chaos: fail-provider=openai` makes us treat OpenAI as failing for that request. `fail-provider=openai,gemini` fails both, and gives a 503.
+**When a provider keeps failing,** its circuit breaker opens and requests go straight to the next provider, so an outage doesn't slow every request down.
+
+| Breaker | When | Requests to that provider |
+|---|---|---|
+| Closed | Normally | As usual |
+| Open | After 5 failures in 30 seconds, if at least half of its calls failed | None, unless every other provider has failed too |
+| Half-open | 15 seconds later | One, as a test. If it succeeds, the breaker closes. If not, it is open for another 15 seconds |
+
+All gateways share the breakers through Redis. In a trace, `attempts` also lists a provider that was left out, with the error `its circuit breaker is open`. The reason `half-open` marks a test, and `last resort` a provider that was asked only because nobody else was left.
+
+**Try it:** the header `X-Tomato-Chaos: fail-provider=openai` makes us treat OpenAI as failing for that request. `fail-provider=openai,gemini,claude` fails them all, and gives a 503. Such failures open breakers for your team alone.
 
 ## Run the checks
 
@@ -93,17 +104,17 @@ These call a gateway from outside, as a client would, and print a score for each
 pnpm contract https://your-gateway.example.com
 ```
 
-Add area names to run only those, such as `pnpm contract <url> routing limits`. The areas are the `*.contract.ts` files in [tests/contract](tests/contract). A full run sends about 280 short requests and takes a little over a minute, because one test waits for a rate limit to clear.
+Add area names to run only those, such as `pnpm contract <url> routing limits`. The areas are the `*.contract.ts` files in [tests/contract](tests/contract). A full run sends about 370 short chat requests and takes a little over a minute, because one test waits for a rate limit to clear.
 
 | Instead of a URL | Tests |
 |---|---|
 | `local` | Every service in this repo, with the fake LLM and an empty database |
-| `real` | The same with OpenAI and Gemini. Needs both keys in `.env`, and costs about a cent |
+| `real` | The same with OpenAI, Gemini and Claude. Needs all three keys in `.env`, and costs a few cents |
 | `openai` | OpenAI's own API, to check the compatibility tests themselves. Costs less than a cent |
 
-Add `--model gemini-3.5-flash-lite` to choose which model answers.
+Add `--model claude-haiku-5-5` to choose which model answers.
 
-**How providers really behave:** some tests replay answers that OpenAI and Gemini once gave, from [recordings](apps/gateway/recordings). After changing a model or what we send, record them again with `pnpm --filter @tomato/gateway record`. That needs both keys too, and costs less than a cent.
+**How providers really behave:** some tests replay answers that each of them once gave, from [recordings](apps/gateway/recordings). After changing a model or what we send, record them again with `pnpm --filter @tomato/gateway record`. That needs all three keys too, and costs less than a cent. To add another provider, follow [this guide](.claude/skills/add-provider/SKILL.md).
 
 ## Run one service alone
 

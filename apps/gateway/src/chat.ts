@@ -5,6 +5,7 @@ import { readAnyBodyAsJson } from "@tomato/shared/json-body";
 import type { TraceQueue } from "@tomato/shared/trace-queue";
 import type { FastifyPluginCallback, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import type { Breakers } from "./breaker.ts";
 import { type ChatRequest, chatRequest } from "./chat-request.ts";
 import { ApiError, toApiError } from "./errors.ts";
 import { askInLine, type TimeLimits } from "./fallback.ts";
@@ -15,7 +16,7 @@ import { reasonFor, startTrace, traceModelName, traceUsage } from "./trace.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
-    routes: Routes;
+    team: { id: string; routes: Routes };
   }
 }
 
@@ -23,6 +24,7 @@ export type ChatOptions = {
   db: Database;
   providers: RankedProvider[];
   traces: TraceQueue;
+  breakers: Pick<Breakers, "choose" | "report">;
   timeLimits?: TimeLimits;
 };
 
@@ -31,7 +33,8 @@ const bodyLimit = 10 * 1024 * 1024;
 
 /** `POST /v1/chat/completions`, the path of every request, from top to bottom. */
 export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => {
-  const { db, providers, traces, timeLimits = { attempt: 10_000, total: 60_000 } } = options;
+  const { db, providers, traces, breakers } = options;
+  const { timeLimits = { attempt: 10_000, total: 60_000 } } = options;
   const speeds = createSpeeds();
   readAnyBodyAsJson(app);
   // Before the key is checked, so that refused requests leave a trace too.
@@ -42,16 +45,18 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
     // Before the body is read, so that a stranger can't make us read ten megabytes.
     { bodyLimit, onRequest: (request) => authenticate(db, request) },
     async (request, reply) => {
-      const { trace } = request;
+      const { trace, team } = request;
       const body = parse(request.body);
       traceModelName(trace, body.model);
       trace.stream = body.stream ?? false;
-      const { route, line } = chooseProviders(body.model, request.routes, providers, speeds);
+      const { route, line } = chooseProviders(body.model, team.routes, providers, speeds);
       trace.route = route;
       const ask = <T>(finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>) =>
         askInLine(line, body, finish, {
           chaos: readChaos(request.headers["x-tomato-chaos"]),
           speeds,
+          breakers,
+          teamId: team.id,
           caller: untilCallerLeaves(reply),
           timeLimits,
           trace,
@@ -96,7 +101,7 @@ async function authenticate(db: Database, request: FastifyRequest) {
     });
   }
   request.trace.teamId = team.id;
-  request.routes = team.routes;
+  request.team = team;
 }
 
 /** Fastify's own `request.signal` can't do this. It aborts as soon as the body has been read. */

@@ -10,7 +10,7 @@ import {
   system,
   user,
 } from "./client.ts";
-import { bothWays } from "./scenarios.ts";
+import { bothWays, weatherQuestion, weatherTool } from "./scenarios.ts";
 
 describe("personal data never reaches the model", () => {
   // All made up. The first Aadhaar number has a wrong check digit, as invented ones usually do.
@@ -204,6 +204,18 @@ describe.each(bothWays)("a JSON schema, $way", ({ stream }) => {
     for (const name of names) {
       const messages = [user(`Order ${codeWord()} never arrived. Decide on a refund.`)];
       expectDecision((await ask(key, { messages, response_format, stream }, chaos(name))).text);
+    }
+  });
+
+  test("doesn't keep any provider from calling a tool first", async () => {
+    // Or it would make up an answer in the right shape.
+    const key = await createTeam();
+    for (const name of await listProviders()) {
+      const messages = [user(weatherQuestion)];
+      const params = { messages, tools: [weatherTool], response_format, stream };
+      const answer = await ask(key, params, chaos(name));
+
+      expect(answer.toolCalls[0]?.function.name).toBe("get_weather");
     }
   });
 

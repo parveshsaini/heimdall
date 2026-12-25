@@ -1,7 +1,5 @@
 # Decision log
 
-One line for each choice someone might question. Newest last.
-
 | Decision | Instead of | Why |
 |---|---|---|
 | One repository, holding services that run separately | One repository per service | Shared code stays in step, and each service can still crash or restart alone |
@@ -52,7 +50,7 @@ One line for each choice someone might question. Newest last.
 | We always ask providers for a stream, even if the caller wants the answer in one piece | Asking for what the caller asked for | A provider that says nothing is noticed after 10 seconds instead of 60, and we need only one way to read replies |
 | A provider gets 10 seconds to begin, unless it is the last one left | 60 seconds for everyone | Answers normally begin within 3 seconds, and OpenAI once said nothing for 60. The last one may use all the time that is left |
 | A second try only after a 5xx or a lost connection | After every failure | A provider that is overloaded or silent won't be better 250 ms later, and another one is ready |
-| A 400 and an empty answer get a second opinion | Believing the first provider | Both are often a quirk of one provider. GPT-6 Luna refuses `stop`, for example |
+| A 400 is believed once every provider says so, and an empty answer once two do | Believing the first provider | Both are often a quirk of one provider, and each refuses something else. A 400 costs nothing, while an empty answer is paid for |
 | An answer in one piece that breaks off is replaced. A stream isn't | Treating both the same | The caller has seen nothing of the first, but half of the second. Two halves from two models make no sense together |
 | A route is a name that callers send as the model | A header, or one policy per team | Any OpenAI client can set it, and each use case gets its own policy |
 | A team's route wins over a model with the same name | The model wins | Nobody sets up a route and then wonders why it is ignored. It can also move an app with a fixed model name to another model |
@@ -60,3 +58,12 @@ One line for each choice someone might question. Newest last.
 | "Best quality" is an order set by hand | Waiting for our own scores | It works today. The scores replace it once we have them |
 | Teams set their routes with their own API key | A separate login | As with traces, it needs nothing new, and one team can't touch another's |
 | The fake LLM stands in for every provider, under their names | One provider called `mock` | Fallback can be tested without paid models, on a laptop and on the live site. The model names start with `mock-`, so nobody takes it for the real one |
+| Circuit breakers are shared by all gateways, in Redis | One in the memory of each gateway | What one gateway learns helps the others at once. After an outage, one request tests the provider, and not one from each gateway |
+| An open breaker moves a provider to the end of the line | Refusing the request | A breaker is only a guess that the provider is still failing. When nobody else is left, trying it beats a certain error |
+| Failures asked for with the chaos header open a breaker for that team alone | One breaker for everyone | Otherwise any team could switch a provider off for all the others |
+| Without Redis, every breaker counts as closed | Refusing requests | Breakers save time, and fallback works without them. If Redis hangs, each look at the breakers waits 250 ms at most |
+| A real request tests a provider that was failing | A test request of our own | It costs nothing extra and tests what callers really send. If it fails, the next provider answers |
+| Claude in its own format | Its OpenAI-style address | Anthropic says that address is meant for testing and comparing. The translation is one file, `claude.ts` |
+| `temperature` and `top_p` are dropped for Claude | Asking another provider instead | It refuses both. Many clients always send them, and would then never reach it |
+| Claude is told in words to answer in JSON, and to call tools first | Trusting its settings alone | Without a schema, it wrapped the JSON in other text 20 of 20 times. With a schema, it called the tool 0 of 20 times and made up the answer. With the sentences, both went right every time |
+| Instructions without a question are sent as the question | Passing them on | OpenAI answers them, but Gemini and Claude refuse |

@@ -115,7 +115,7 @@ test("lists the providers", async () => {
   const response = await app.inject("/api/eval/providers");
 
   expect(response.statusCode).toBe(200);
-  expect(response.json()).toEqual({ providers: ["openai", "gemini"] });
+  expect(response.json()).toEqual({ providers: ["openai", "gemini", "claude"] });
 });
 
 test("the hooks don't exist when they are switched off", async () => {

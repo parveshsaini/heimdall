@@ -81,5 +81,6 @@ Workflows in `.claude/skills/`. Agents that don't load skills can read them as p
 
 - `implement-change`: from a requirement to tested code
 - `write-contract-test`: a test that works against any URL
+- `add-provider`: connect another LLM provider, or change a model
 - `deploy`: release, check and roll back the live site, or add a setting to it
 - `open-pull-request`: from finished work to a pull request ready for review
