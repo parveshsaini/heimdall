@@ -106,9 +106,21 @@ export const chatRequest = z
     response_format: optional(responseFormat),
   })
   // Two names for one limit. The newest models refuse the old one.
-  .transform(({ max_tokens, max_completion_tokens = max_tokens, ...request }) => ({
+  .transform(({ messages, max_tokens, max_completion_tokens = max_tokens, ...request }) => ({
     ...request,
+    messages: withQuestion(messages),
     max_completion_tokens,
   }));
+
+/** Gemini and Claude refuse instructions without a question, so the last one becomes the question. */
+function withQuestion(messages: z.output<typeof message>[]) {
+  const last = messages.at(-1);
+  if (!last || !messages.every(isInstruction)) return messages;
+  return [...messages.slice(0, -1), { role: "user" as const, content: last.content ?? "" }];
+}
+
+export function isInstruction({ role }: z.output<typeof message>) {
+  return role === "system" || role === "developer";
+}
 
 export type ChatRequest = z.output<typeof chatRequest>;

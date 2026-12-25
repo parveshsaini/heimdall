@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ChatRequest } from "./chat-request.ts";
+import { readClaude, toClaude } from "./claude.ts";
 import { ApiError, ProviderError } from "./errors.ts";
 import { readEvents } from "./events.ts";
 
@@ -9,6 +10,8 @@ export type Provider = {
   url: string;
   apiKey: string;
   model: string;
+  /** Gemini has an address that speaks OpenAI's. */
+  format: "openai" | "claude";
 };
 
 // Loose, because the details inside decide the price.
@@ -129,11 +132,12 @@ export async function* stream(
     const signal = AbortSignal.any([limits.caller, tooLong.signal]);
     const response = await send(provider, request, signal);
     if (!response.body) throw new ProviderError("sent no body");
+    const read = provider.format === "claude" ? readClaude() : (data: unknown) => data;
     // Read past [DONE] to the very end. Otherwise the connection can't be used again.
     for await (const data of readEvents(response.body)) {
       if (begun) timer.refresh();
       if (data === "[DONE]") continue;
-      const event = chunk.parse(JSON.parse(data));
+      const event = chunk.parse(read(JSON.parse(data)));
       // Gemini counts up in every piece, and OpenAI sends the counts once.
       counts = event.usage ?? counts;
       const [choice] = event.choices;
@@ -177,25 +181,42 @@ async function send(provider: Provider, request: ChatRequest, signal: AbortSigna
   });
 }
 
-/** Sends the request in the form that every provider accepts. */
+/** Sends the request in the form that this provider accepts. */
 export function ask(provider: Provider, request: ChatRequest, signal: AbortSignal) {
-  return fetch(`${provider.url}/chat/completions`, {
+  const { url, apiKey, model, format } = provider;
+  const [address, headers, body] =
+    format === "claude"
+      ? [
+          `${url}/messages`,
+          { "x-api-key": apiKey, "anthropic-version": "2026-10-21" },
+          toClaude(request, model),
+        ]
+      : [
+          `${url}/chat/completions`,
+          { authorization: `Bearer ${apiKey}` },
+          toOpenAI(provider, request),
+        ];
+  return fetch(address, {
     method: "POST",
-    headers: { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      ...request,
-      messages: provider.name === "gemini" ? signToolCalls(request.messages) : request.messages,
-      model: provider.model,
-      // Hidden thinking uses up a short token limit, and GPT-6 Luna refuses tools and a
-      // temperature while it thinks.
-      reasoning_effort: "none",
-      // Even if the caller wants the answer in one piece. A provider that says nothing is then
-      // noticed in seconds, and we always want the token counts.
-      stream: true,
-      stream_options: { include_usage: true },
-    }),
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify(body),
     signal,
   });
+}
+
+function toOpenAI({ name, model }: Provider, request: ChatRequest) {
+  return {
+    ...request,
+    messages: name === "gemini" ? signToolCalls(request.messages) : request.messages,
+    model,
+    // Hidden thinking uses up a short token limit, and GPT-6 Luna refuses tools and a
+    // temperature while it thinks.
+    reasoning_effort: "none",
+    // Even if the caller wants the answer in one piece. A provider that says nothing is then
+    // noticed in seconds, and we always want the token counts.
+    stream: true,
+    stream_options: { include_usage: true },
+  };
 }
 
 /**
@@ -231,8 +252,11 @@ const refusal = z.preprocess(
 /** The provider says the request itself is wrong, which only the caller can fix. */
 async function readRefusal(response: Response) {
   const { error } = refusal.parse(await response.json());
-  // Gemini answers a 400 instead of a 401 when our own key is wrong.
-  if (/\b(api|auth) key\b/i.test(error.message)) return new ProviderError("refused our key");
+  // Gemini answers a 400 instead of a 401 when our own key is wrong, and Claude does when we have
+  // spent all we may.
+  if (/\b(api|auth) key\b|\bAPI usage limits\b|\bcredit balance\b/i.test(error.message)) {
+    return new ProviderError("refused our key, or has no credit left for us");
+  }
   return new ApiError(400, error.message, error);
 }
 

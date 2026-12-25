@@ -6,7 +6,7 @@ import type { Provider } from "./provider.ts";
 export type RankedProvider = Provider & {
   /** Dollars per million tokens. */
   price: { input: number; output: number };
-  /** Higher is better. */
+  /** Higher is better. Set by hand from public comparisons, until we have scores of our own. */
   quality: number;
 };
 
@@ -19,6 +19,7 @@ const openai: Known = {
   name: "openai",
   url: "https://api.openai.com/v1",
   model: "gpt-6-luna",
+  format: "openai",
   price: { input: 0.1, output: 0.5 },
   quality: 1,
 };
@@ -28,9 +29,19 @@ const gemini: Known = {
   url: "https://generativelanguage.googleapis.com/v1beta/openai",
   // The cheaper gemini-2.5-flash-lite often answers a tool's result with nothing at all.
   model: "gemini-3.5-flash-lite",
+  format: "openai",
   price: { input: 0.3, output: 2.5 },
-  // Set by hand from public comparisons, until we have scores of our own.
   quality: 2,
+};
+
+const claude: Known = {
+  name: "claude",
+  url: "https://api.anthropic.com/v1",
+  model: "claude-haiku-5-5",
+  format: "claude",
+  // For a prompt of up to 100,000 tokens. A longer one costs five times as much.
+  price: { input: 0.1, output: 0.5 },
+  quality: 3,
 };
 
 const required = z.string().min(1);
@@ -43,16 +54,25 @@ export function readProviders(env: NodeJS.ProcessEnv): RankedProvider[] {
 }
 
 export function realProviders(env: NodeJS.ProcessEnv): RankedProvider[] {
-  const keys = read(z.object({ OPENAI_API_KEY: required, GEMINI_API_KEY: required }), env);
+  const keys = read(
+    z.object({ OPENAI_API_KEY: required, GEMINI_API_KEY: required, ANTHROPIC_API_KEY: required }),
+    env,
+  );
   return [
     { ...openai, apiKey: keys.OPENAI_API_KEY },
     { ...gemini, apiKey: keys.GEMINI_API_KEY },
+    { ...claude, apiKey: keys.ANTHROPIC_API_KEY },
   ];
 }
 
-/** The fake LLM in the place of every provider. The models' names say that it isn't the real one. */
+/**
+ * The fake LLM in the place of every provider. The models' names say that it isn't the real one, and
+ * it speaks only OpenAI's format.
+ */
 export function fakeProviders(url: string, apiKey: string): RankedProvider[] {
-  return [openai, gemini].map((known) => ({ ...known, url, apiKey, model: `mock-${known.model}` }));
+  return [openai, gemini, claude].map((known) => {
+    return { ...known, url, apiKey, model: `mock-${known.model}`, format: "openai" };
+  });
 }
 
 function read<T>(schema: z.ZodType<T>, env: NodeJS.ProcessEnv): T {

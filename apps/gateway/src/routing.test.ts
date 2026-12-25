@@ -3,7 +3,9 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { chooseProviders, createSpeeds, readChaos } from "./routing.ts";
 
 const one = (name: string, input: number, output: number, quality: number) => {
-  return { name, url: "", apiKey: "", model: `${name}-1`, price: { input, output }, quality };
+  const model = `${name}-1`;
+  const format = "openai" as const;
+  return { name, url: "", apiKey: "", model, format, price: { input, output }, quality };
 };
 const providers = [one("a", 3, 15, 2), one("b", 1, 5, 1), one("c", 1, 5, 3)];
 

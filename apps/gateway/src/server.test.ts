@@ -66,7 +66,7 @@ type Options = { db?: Database; timeLimit?: number; logger?: boolean };
 
 const fake = (url: string, model = "fake-1") => ({
   ...{ name: "fake", url, apiKey: providerKey, model },
-  ...{ price: { input: 1, output: 1 }, quality: 1 },
+  ...{ format: "openai" as const, price: { input: 1, output: 1 }, quality: 1 },
 });
 
 function createTestGateway(providerUrl: string, { timeLimit = 60_000, ...options }: Options) {

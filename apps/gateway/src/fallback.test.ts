@@ -48,6 +48,7 @@ function setUp(script: Record<string, Reaction[]>) {
   const line = Object.keys(script).map((name, place) => ({
     provider: {
       ...{ name, url: `http://${name}`, apiKey: "secret", model: `${name}-1` },
+      format: "openai" as const,
       ...{ price: { input: 1, output: 1 }, quality: 1 },
     },
     reason: place > 0 ? "fallback" : "cheapest",

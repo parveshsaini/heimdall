@@ -2,9 +2,13 @@ import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { chatRequest } from "./chat-request.ts";
 import { ApiError, ProviderError } from "./errors.ts";
-import { type Chunk, join, stream } from "./provider.ts";
+import { type Chunk, join, type Provider, stream } from "./provider.ts";
 
-const provider = { name: "fake", url: "http://provider/v1", apiKey: "secret", model: "fake-1" };
+const openai: Provider = {
+  ...{ name: "fake", url: "http://provider/v1", apiKey: "secret", model: "fake-1" },
+  format: "openai",
+};
+const claude: Provider = { ...openai, format: "claude" };
 const limits = { caller: new AbortController().signal, toBegin: 1000, toContinue: 1000 };
 const counting = /^one two three .* eleven twelve\s*$/i;
 
@@ -22,12 +26,12 @@ function replyWith(body: string, status = 200) {
 const request = (fields: object = {}) =>
   chatRequest.parse({ model: "auto", messages: [{ role: "user", content: "hello" }], ...fields });
 
-async function wholeAnswer(fields?: object) {
+async function wholeAnswer(provider: Provider, fields?: object) {
   const { choices, usage } = await join(stream(provider, request(fields), limits));
   return { ...choices[0], usage };
 }
 
-const allPieces = (fields?: object): Promise<Chunk[]> =>
+const allPieces = (provider: Provider, fields?: object): Promise<Chunk[]> =>
   Array.fromAsync(stream(provider, request(fields), limits));
 
 /** Puts streamed tool calls together by their number, as every client does. */
@@ -41,20 +45,30 @@ function joinCalls(pieces: Chunk[]) {
   return calls;
 }
 
-/** The last counts in a recording. Gemini repeats them in every piece. */
+/** The last counts in a recording, in OpenAI's words. Gemini repeats them in every piece. */
 function countsIn(recorded: string) {
   const counts = [...recorded.matchAll(/^data: (\{.*"usage":\{.*)$/gm)].at(-1)?.[1] ?? "";
-  return JSON.parse(counts).usage;
+  const { usage } = JSON.parse(counts);
+  if (!usage.input_tokens) return usage;
+  return {
+    prompt_tokens: usage.input_tokens,
+    completion_tokens: usage.output_tokens,
+    total_tokens: usage.input_tokens + usage.output_tokens,
+  };
 }
 
 const reasonsIn = (pieces: Chunk[]) =>
   pieces.map((piece) => piece.choices[0]?.finish_reason).filter(Boolean);
 
-describe.each(["openai", "gemini"])("a real reply from %s", (name) => {
+describe.each([
+  { name: "openai", provider: openai },
+  { name: "gemini", provider: openai },
+  { name: "claude", provider: claude },
+])("a real reply from $name", ({ name, provider }) => {
   test("an answer in one piece, with the provider's own token counts", async () => {
     const recorded = await recording(`${name}/answer`);
     replyWith(recorded);
-    const { message, finish_reason, usage } = await wholeAnswer();
+    const { message, finish_reason, usage } = await wholeAnswer(provider);
 
     expect(message).toEqual({
       role: "assistant",
@@ -68,7 +82,7 @@ describe.each(["openai", "gemini"])("a real reply from %s", (name) => {
   test("a streamed answer, with the token counts once and at the end", async () => {
     const recorded = await recording(`${name}/answer`);
     replyWith(recorded);
-    const pieces = await allPieces();
+    const pieces = await allPieces(provider);
 
     expect(pieces.map((piece) => piece.choices[0]?.delta.content ?? "").join("")).toMatch(counting);
     expect(reasonsIn(pieces)).toEqual(["stop"]);
@@ -82,10 +96,11 @@ describe.each(["openai", "gemini"])("a real reply from %s", (name) => {
 
   test("two tool calls in one piece", async () => {
     replyWith(await recording(`${name}/two-tools`));
-    const { message, finish_reason } = await wholeAnswer();
+    const { message, finish_reason } = await wholeAnswer(provider);
 
     expect(finish_reason).toBe("tool_calls");
-    expect(message?.content).toBeNull();
+    // Claude likes to say what it is about to do. The others say nothing, which is null and not "".
+    expect(message?.content).not.toBe("");
     expect(message?.tool_calls).toEqual(
       ["get_weather", "get_time"].map((name) => ({
         id: expect.stringMatching(/\S/),
@@ -97,7 +112,7 @@ describe.each(["openai", "gemini"])("a real reply from %s", (name) => {
 
   test("two streamed tool calls stay apart", async () => {
     replyWith(await recording(`${name}/two-tools`));
-    const pieces = await allPieces();
+    const pieces = await allPieces(provider);
     const calls = joinCalls(pieces);
 
     expect(reasonsIn(pieces)).toEqual(["tool_calls"]);
@@ -109,9 +124,9 @@ describe.each(["openai", "gemini"])("a real reply from %s", (name) => {
   test("two tool calls become one when the caller asked for one at a time", async () => {
     const oneAtATime = { parallel_tool_calls: false };
     replyWith(await recording(`${name}/two-tools`));
-    const { message } = await wholeAnswer(oneAtATime);
+    const { message } = await wholeAnswer(provider, oneAtATime);
     replyWith(await recording(`${name}/two-tools`));
-    const streamed = joinCalls(await allPieces(oneAtATime));
+    const streamed = joinCalls(await allPieces(provider, oneAtATime));
 
     expect(message?.tool_calls?.map((call) => call.function.name)).toEqual(["get_weather"]);
     expect(streamed.map((call) => call.name)).toEqual(["get_weather"]);
@@ -119,7 +134,7 @@ describe.each(["openai", "gemini"])("a real reply from %s", (name) => {
 
   test("its opinion that the request is wrong reaches the caller", async () => {
     replyWith(await recording(`${name}/wrong-request`), 400);
-    const error = await wholeAnswer().catch((error) => error);
+    const error = await wholeAnswer(provider).catch((error) => error);
 
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ status: 400, message: expect.stringContaining("banana") });
@@ -130,10 +145,31 @@ describe.each(["openai", "gemini"])("a real reply from %s", (name) => {
   test("a wrong key is our fault, not the caller's", async () => {
     replyWith(await recording(`${name}/wrong-key`), name === "gemini" ? 400 : 401);
 
-    const error = await wholeAnswer().catch((error) => error);
+    const error = await wholeAnswer(provider).catch((error) => error);
     expect(error).toBeInstanceOf(ProviderError);
     expect(error.message).toMatch(/refused our key|status 401/);
   });
+});
+
+test.each([
+  {
+    provider: openai,
+    address: "http://provider/v1/chat/completions",
+    headers: { authorization: "Bearer secret" },
+  },
+  {
+    provider: claude,
+    address: "http://provider/v1/messages",
+    headers: { "x-api-key": "secret", "anthropic-version": "2026-10-21" },
+  },
+])("our key goes to $address in the header it expects", async ({ provider, address, headers }) => {
+  replyWith("", 500);
+  await wholeAnswer(provider).catch(() => {});
+
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    address,
+    expect.objectContaining({ headers: { ...headers, "content-type": "application/json" } }),
+  );
 });
 
 describe("a tool call in the conversation", () => {
@@ -149,7 +185,7 @@ describe("a tool call in the conversation", () => {
 
   async function sentTo(name: string) {
     replyWith(await recording("openai/answer"));
-    await join(stream({ ...provider, name }, request({ messages }), limits));
+    await join(stream({ ...openai, name }, request({ messages }), limits));
     return JSON.parse(String(vi.mocked(fetch).mock.lastCall?.[1]?.body)).messages;
   }
 
@@ -179,18 +215,38 @@ describe("replies we know of but can't cause", () => {
   test("Gemini adds the cause to a reply that its filter stopped", async () => {
     replyWith(reply("content_filter: RECITATION", { content: "It was the" }));
 
-    expect(await wholeAnswer()).toMatchObject({ finish_reason: "content_filter" });
+    expect(await wholeAnswer(openai)).toMatchObject({ finish_reason: "content_filter" });
   });
 
   test("Gemini broke its own tool call, so there is no answer", async () => {
     replyWith(reply("function_call_filter: MALFORMED_FUNCTION_CALL"));
 
-    await expect(wholeAnswer()).rejects.toThrow(ProviderError);
+    await expect(wholeAnswer(openai)).rejects.toThrow(ProviderError);
   });
 
-  test("another wording for a wrong Gemini key", async () => {
-    replyWith('[{"error":{"code":400,"message":"Invalid Auth key.","status":"X"}}]', 400);
+  test.each([
+    // Gemini's other wording for a wrong key.
+    '[{"error":{"code":400,"message":"Invalid Auth key.","status":"X"}}]',
+    // Claude, once we have spent all we may.
+    '{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}',
+    '{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}',
+  ])("a 400 that is our fault, not the caller's: %s", async (body) => {
+    replyWith(body, 400);
 
-    await expect(wholeAnswer()).rejects.toThrow("fake refused our key");
+    await expect(wholeAnswer(openai)).rejects.toThrow("fake refused our key, or has no credit");
+  });
+
+  test("Claude is overloaded in the middle of its answer", async () => {
+    const start = '{"type":"content_block_delta","delta":{"type":"text_delta","text":"It was"}}';
+    const error = '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+    replyWith(`event: x\ndata: ${start}\n\nevent: error\ndata: ${error}\n\n`);
+
+    await expect(wholeAnswer(claude)).rejects.toThrow("fake broke off with overloaded_error");
+  });
+
+  test("Claude ends for a reason we don't know, so we can't trust the answer", async () => {
+    replyWith('data: {"type":"message_delta","delta":{"stop_reason":"something_new"}}\n\n');
+
+    await expect(wholeAnswer(claude)).rejects.toThrow("fake sent a reply we can't read");
   });
 });

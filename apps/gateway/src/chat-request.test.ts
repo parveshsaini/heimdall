@@ -9,7 +9,7 @@ function parse(fields: object) {
 }
 
 function messageParsed(message: object) {
-  return parse({ messages: [message] }).messages[0];
+  return parse({ messages: [message, ...messages] }).messages[0];
 }
 
 function problem(fields: object) {
@@ -49,6 +49,23 @@ test.each([
   [{ max_tokens: 500, max_completion_tokens: 20 }],
 ])("%j becomes one limit under its current name", (limits) => {
   expect(parse(limits)).toEqual({ model: "auto", messages, max_completion_tokens: 20 });
+});
+
+test("instructions without a question become the question, because some providers insist on one", () => {
+  const [first, last] = [
+    { role: "system", content: "Be brief" },
+    { role: "developer", content: "Say hello" },
+  ];
+
+  expect(parse({ messages: [first, last] }).messages).toEqual([
+    first,
+    { role: "user", content: "Say hello" },
+  ]);
+  expect(parse({ messages: [first, messages[0], last] }).messages).toEqual([
+    first,
+    messages[0],
+    last,
+  ]);
 });
 
 test("an empty list of tools means no tools", () => {
