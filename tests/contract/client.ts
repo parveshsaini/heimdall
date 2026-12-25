@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 
 const url = process.env.CONTRACT_URL ?? "";
 
@@ -81,6 +81,22 @@ export async function ask(
   await expectOk(response);
   const streamed = typeof params === "object" && params.stream === true;
   return streamed ? readStream(response) : readWhole(response);
+}
+
+export function lookUpTrace(key: string, id: string) {
+  return http(`/api/traces/${id}`, { headers: { authorization: `Bearer ${key}` } });
+}
+
+/** Waits a little, because a request is recorded after its reply. */
+export async function findTrace(key: string, id: string) {
+  return vi.waitFor(
+    async () => {
+      const response = await lookUpTrace(key, id);
+      expect(response.status, "a request can be looked up within a few seconds").toBe(200);
+      return response.json();
+    },
+    { timeout: 5000, interval: 100 },
+  );
 }
 
 export const user = (content: unknown) => ({ role: "user", content });

@@ -1,5 +1,16 @@
 import { describe, expect, test } from "vitest";
-import { ask, chaos, codeWord, createTeam, listProviders, user } from "./client.ts";
+import {
+  ask,
+  chaos,
+  chat,
+  codeWord,
+  createTeam,
+  expectError,
+  findTrace,
+  http,
+  listProviders,
+  user,
+} from "./client.ts";
 import { answerQuestion, bothWays, callTool, runAgent } from "./scenarios.ts";
 
 test.each(["auto", "banana", "some-vendor/Model-9:latest"])(
@@ -58,6 +69,98 @@ test("a model asked for by name has a substitute when its provider fails", async
   const answer = await ask(key, { model, messages: [user(`Say ${codeWord()}`)] }, chaos(name));
 
   expect(answer.model).not.toBe(model);
+});
+
+describe.each(bothWays)("with every provider failing, $way", ({ stream }) => {
+  test.each<[string, (names: string[]) => string]>([
+    ["one list", (names) => `fail-provider=${names.join(",")}`],
+    // Also what arrives when a client sends the header once for each provider.
+    ["one entry each", (names) => names.map((name) => `fail-provider=${name}`).join(", ")],
+  ])("the caller gets a clear error, named as %s", async (_name, header) => {
+    const headers = { "x-tomato-chaos": header(await providers()) };
+    const response = await chat(
+      await createTeam(),
+      { messages: [user("Say hello")], stream },
+      headers,
+    );
+
+    const error = await expectError(response, 503);
+    expect(error.code).toBe("provider_unavailable");
+  });
+});
+
+test.each(bothWays)("a setting that not every provider takes is no problem, $way", async (way) => {
+  const word = codeWord();
+  const messages = [user(`Repeat this word and nothing else: ${word}`)];
+  const answer = await ask(await createTeam(), { messages, stop: ["###"], ...way });
+
+  expect(answer.text.toLowerCase()).toContain(word);
+});
+
+test.each(bothWays)("the trace shows every attempt and its reason, $way", async ({ stream }) => {
+  const key = await createTeam();
+  const { name, model } = await findUsualProvider(key);
+  const response = await chat(key, { messages: [user("Say hello")], stream }, chaos(name));
+  await response.text();
+  const trace = await findTrace(key, response.headers.get("x-request-id") ?? "");
+
+  expect(trace.route).toBe("default");
+  expect(trace.attempts.length).toBeGreaterThanOrEqual(2);
+  expect(trace.attempts[0]).toEqual({
+    provider: name,
+    model,
+    reason: "cheapest",
+    error: expect.stringMatching(/chaos/),
+    duration_ms: expect.any(Number),
+  });
+  expect(trace.attempts.at(-1)).toMatchObject({
+    provider: trace.provider,
+    model: trace.model,
+    reason: "fallback",
+    error: null,
+  });
+  expect(trace.provider).not.toBe(name);
+});
+
+describe("a team's own routes", () => {
+  const routes = (key: string, name = "", policy?: string) =>
+    http(`/api/routes${name && `/${name}`}`, {
+      method: policy ? "PUT" : "GET",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: policy && JSON.stringify({ policy }),
+    });
+
+  test.each(["cheapest", "fastest", "best-quality"])("can be %s", async (policy) => {
+    const key = await createTeam();
+    expect((await routes(key, "support-chat", policy)).status).toBe(200);
+    const params = { model: "support-chat", messages: [user("Say hello")] };
+    const response = await chat(key, params);
+    expect(response.status).toBe(200);
+    const trace = await findTrace(key, response.headers.get("x-request-id") ?? "");
+
+    expect(trace).toMatchObject({ route: "support-chat", requested_model: "support-chat" });
+    expect(trace.attempts[0].reason).toBe(policy);
+  });
+
+  test("replace the default for every name we don't know", async () => {
+    const key = await createTeam();
+    await routes(key, "default", "best-quality");
+    const response = await chat(key, { model: "banana", messages: [user("Say hello")] });
+    const trace = await findTrace(key, response.headers.get("x-request-id") ?? "");
+
+    expect(trace.route).toBe("default");
+    expect(trace.attempts[0].reason).toBe("best-quality");
+  });
+
+  test("don't change another team's", async () => {
+    const [mine, theirs] = [await createTeam(), await createTeam()];
+    await routes(mine, "default", "fastest");
+
+    expect(await (await routes(theirs)).json()).toEqual({
+      routes: [{ name: "default", policy: "cheapest" }],
+    });
+    expect((await routes("not-a-key", "default", "fastest")).status).toBe(401);
+  });
 });
 
 test("ten failures of each provider in a row never fail a request", async () => {
