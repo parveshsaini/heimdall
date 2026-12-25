@@ -48,3 +48,4 @@ One line for each choice someone might question. Newest last.
 | A stream that breaks off is recorded as a 503, although its caller first saw a 200 | The status that was sent | The error rate would hide exactly the failures that callers notice most |
 | Teams look up traces with their own API key | A separate login | It needs nothing new, and one team can't see another's |
 | Redis has no password | One in the server's settings | Only our own containers can reach it, and it holds no secrets |
+| Our own trace table and screens | Langfuse, a ready-made tool for LLM traces | Hosting it takes at least 4 cores and 16 GB of memory, and our server has 2 and 4. Its free cloud plan is small and would send our records to another company. If we want it later, it can read from the same queue |
