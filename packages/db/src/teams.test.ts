@@ -31,8 +31,32 @@ test("leaves no team behind when its key can't be saved", async () => {
   expect(await database.db.$count(teams)).toBe(before);
 });
 
-test("refuses a negative budget, even if the caller forgot to check", async () => {
-  await expect(createTeam(database.db, { budgetMicroInr: -1 })).rejects.toThrow();
+test.each([{ budgetMicroInr: -1 }, { budgetTokens: -1 }])(
+  "refuses a negative budget, even if the caller forgot to check: %j",
+  async (budget) => {
+    await expect(createTeam(database.db, budget)).rejects.toThrow();
+  },
+);
+
+test("finds the limits that come with a key, and tells zero from no limit", async () => {
+  const none = await createTeam(database.db, {});
+  const zero = { requestsPerMinute: 0, budgetMicroInr: 0, budgetTokens: 0, isTest: true };
+  const [free, stopped] = [
+    await findTeam(database.db, none),
+    await findTeam(database.db, await createTeam(database.db, zero)),
+  ];
+
+  expect(free).toEqual({
+    id: expect.stringMatching(/^[\da-f-]{36}$/),
+    keyId: expect.stringMatching(/^[\da-f-]{36}$/),
+    requestsPerMinute: null,
+    budgetMicroInr: null,
+    budgetTokens: null,
+    isTest: false,
+    routes: new Map(),
+  });
+  expect(free?.keyId).not.toBe(free?.id);
+  expect(stopped).toMatchObject(zero);
 });
 
 test("finds a team with its own routes, and with none", async () => {
@@ -43,7 +67,7 @@ test("finds a team with its own routes, and with none", async () => {
   await saveRoute(database.db, { teamId, name: "chat", policy: "cheapest" });
 
   expect((await findTeam(database.db, plain))?.routes).toEqual(new Map());
-  expect(await findTeam(database.db, busy)).toEqual({
+  expect(await findTeam(database.db, busy)).toMatchObject({
     id: teamId,
     routes: new Map([
       ["chat", "cheapest"],

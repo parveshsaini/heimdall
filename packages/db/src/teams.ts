@@ -28,8 +28,19 @@ export type Routes = Map<string, Policy>;
 /** Finds the team that a key belongs to. In one question to Postgres, because every request asks. */
 export async function findTeam(db: Database, key: string) {
   const rows = await db
-    .select({ id: apiKeys.teamId, route: routes })
+    .select({
+      team: {
+        id: teams.id,
+        keyId: apiKeys.id,
+        requestsPerMinute: apiKeys.requestsPerMinute,
+        budgetMicroInr: teams.budgetMicroInr,
+        budgetTokens: teams.budgetTokens,
+        isTest: teams.isTest,
+      },
+      route: routes,
+    })
     .from(apiKeys)
+    .innerJoin(teams, eq(teams.id, apiKeys.teamId))
     .leftJoin(routes, eq(routes.teamId, apiKeys.teamId))
     .where(eq(apiKeys.keyHash, hashKey(key)));
   const [first] = rows;
@@ -38,8 +49,11 @@ export async function findTeam(db: Database, key: string) {
   const named: Routes = new Map(
     rows.flatMap(({ route }) => (route ? [[route.name, route.policy]] : [])),
   );
-  return { id: first.id, routes: named };
+  return { ...first.team, routes: named };
 }
+
+/** A team, and what the key that was used may do. */
+export type Team = NonNullable<Awaited<ReturnType<typeof findTeam>>>;
 
 /** Creates a route, or changes the policy of the one with this name. */
 export async function saveRoute(db: Database, route: typeof routes.$inferInsert) {
