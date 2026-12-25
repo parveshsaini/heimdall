@@ -17,12 +17,18 @@ On the server, as root:
 
 ## Add a setting
 
-The Compose file refuses to start without a setting it marks with `:?`, so add it to the server **before** the merge. Otherwise the release fails, and the old version stays.
+The Compose file refuses to start without a setting it marks with `:?`, and a service stops if one it needs is missing. So add it to the server **before** the merge. Otherwise the release fails, and the old version comes back.
 
-1. `deploy/compose.yaml`: pass it only to the services that read it.
+1. `deploy/compose.yaml`: pass it only to the services that read it. A name without a value is passed on if it is set, and left out if it isn't.
 2. `.env.example` and the settings check in the service's `main.ts`.
 3. `.github/workflows/ci.yml`: a harmless value, where it writes `/etc/tomato.env`.
 4. The server's `/etc/tomato.env`, typed there by whoever owns the secret.
+
+## Switch between the fake LLM and the real ones
+
+While `MOCK_PROVIDER_URL` is in `/etc/tomato.env`, the gateway answers with the fake LLM. Without it, the gateway needs `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ANTHROPIC_API_KEY`, and doesn't start if one is missing. Run `/srv/tomato/deploy/start.sh` after a change, then the contract tests below, once with each `--model`.
+
+Only `EVAL_DAILY_CAP_USD` limits what strangers can spend through the test endpoints. It is 5 dollars a day if it isn't set.
 
 ## Check
 
@@ -47,4 +53,5 @@ The database doesn't go back. So a migration may only add things: the version be
 - **Never run `docker compose down --volumes` there.** It deletes the database and the HTTPS certificate, and Let's Encrypt gives out only five a week for one hostname.
 - **Never publish a port except Caddy's.** Docker opens published ports to the internet, past the server's own firewall.
 - **Don't add `flush_interval -1` to the Caddyfile.** Many guides suggest it for streams, but then Caddy no longer tells us that a caller has left.
+- **Once the test teams' daily budget is used up, a release fails.** Its contract tests get a 429 with the code `daily_cap_reached`, and the version before comes back. Wait until midnight in India, or raise `EVAL_DAILY_CAP_USD`.
 - **A red `deploy` job doesn't always mean a broken site.** Read which step failed: after "Go back to the version before", the old version is live.

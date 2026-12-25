@@ -51,6 +51,7 @@ jobs:
             echo "HTTPS_PORT=8443"
             echo "POSTGRES_PASSWORD=$(uuidgen)"
             echo "EVAL_HOOKS_ENABLED=true"
+            echo "MOCK_PROVIDER_URL=http://mock-provider:4010/v1"
           } | sudo tee /etc/tomato.env > /dev/null
           deploy/start.sh
       - run: pnpm contract http://localhost $AREAS
