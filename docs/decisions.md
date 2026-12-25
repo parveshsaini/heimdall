@@ -49,3 +49,14 @@ One line for each choice someone might question. Newest last.
 | Teams look up traces with their own API key | A separate login | It needs nothing new, and one team can't see another's |
 | Redis has no password | One in the server's settings | Only our own containers can reach it, and it holds no secrets |
 | Our own trace table and screens | Langfuse, a ready-made tool for LLM traces | Hosting it takes at least 4 cores and 16 GB of memory, and our server has 2 and 4. Its free cloud plan is small and would send our records to another company. If we want it later, it can read from the same queue |
+| We always ask providers for a stream, even if the caller wants the answer in one piece | Asking for what the caller asked for | A provider that says nothing is noticed after 10 seconds instead of 60, and we need only one way to read replies |
+| A provider gets 10 seconds to begin, unless it is the last one left | 60 seconds for everyone | Answers normally begin within 3 seconds, and OpenAI once said nothing for 60. The last one may use all the time that is left |
+| A second try only after a 5xx or a lost connection | After every failure | A provider that is overloaded or silent won't be better 250 ms later, and another one is ready |
+| A 400 and an empty answer get a second opinion | Believing the first provider | Both are often a quirk of one provider. GPT-6 Luna refuses `stop`, for example |
+| An answer in one piece that breaks off is replaced. A stream isn't | Treating both the same | The caller has seen nothing of the first, but half of the second. Two halves from two models make no sense together |
+| A route is a name that callers send as the model | A header, or one policy per team | Any OpenAI client can set it, and each use case gets its own policy |
+| A team's route wins over a model with the same name | The model wins | Nobody sets up a route and then wonders why it is ignored. It can also move an app with a fixed model name to another model |
+| "Fastest" goes by the first words in the last five minutes, measured in each gateway | A fixed order, or numbers shared in Redis | It follows how providers do right now. Two gateways may disagree for a while, which harms nobody |
+| "Best quality" is an order set by hand | Waiting for our own scores | It works today. The scores replace it once we have them |
+| Teams set their routes with their own API key | A separate login | As with traces, it needs nothing new, and one team can't touch another's |
+| The fake LLM stands in for every provider, under their names | One provider called `mock` | Fallback can be tested without paid models, on a laptop and on the live site. The model names start with `mock-`, so nobody takes it for the real one |
