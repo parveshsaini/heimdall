@@ -1,10 +1,13 @@
+import type { Attempt } from "@tomato/shared/trace-queue";
 import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
   check,
   integer,
+  jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uuid,
@@ -41,6 +44,31 @@ export const apiKeys = pgTable(
   (table) => [check("api_keys_rpm_not_negative", sql`${table.requestsPerMinute} >= 0`)],
 );
 
+/** What a route can prefer when it chooses a provider. */
+export const policies = ["cheapest", "fastest", "best-quality"] as const;
+
+export type Policy = (typeof policies)[number];
+
+/** A team's own names for its use cases. Callers send one of them as the model. */
+export const routes = pgTable(
+  "routes",
+  {
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id),
+    /** `default` is for every model name that we don't know. */
+    name: text().notNull(),
+    policy: text({ enum: policies }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.teamId, table.name] }),
+    check(
+      "routes_policy_known",
+      sql`${table.policy} IN (${sql.raw(policies.map((policy) => `'${policy}'`).join(", "))})`,
+    ),
+  ],
+);
+
 /** One row per request, written by the trace worker. Names and numbers, never what was said. */
 export const traces = pgTable("traces", {
   /** The request's own ID, so an event that arrives twice makes one row. */
@@ -49,6 +77,8 @@ export const traces = pgTable("traces", {
   teamId: uuid("team_id").references(() => teams.id),
   startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
   requestedModel: text("requested_model"),
+  route: text(),
+  attempts: jsonb().$type<Attempt[]>(),
   provider: text(),
   model: text(),
   stream: boolean(),

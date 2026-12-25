@@ -2,6 +2,20 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createClient } from "@redis/client";
 import { z } from "zod";
 
+/** One call to a provider, or one we skipped because the caller asked us to treat it as failing. */
+export const attempt = z.object({
+  provider: z.string(),
+  model: z.string(),
+  /** Why this one: a policy, `named`, `retry` or `fallback`. */
+  reason: z.string(),
+  /** Missing if it answered. */
+  error: z.string().optional(),
+  /** Until it failed, or began to answer. */
+  durationMs: z.int(),
+});
+
+export type Attempt = z.output<typeof attempt>;
+
 /** What we keep about a request: names and numbers, and never what was said. */
 export const trace = z.object({
   /** The request's own ID. */
@@ -10,7 +24,11 @@ export const trace = z.object({
   teamId: z.uuid().optional(),
   startedAt: z.coerce.date(),
   requestedModel: z.string().optional(),
-  /** Who answered, or failed to. Missing if the request never got that far. */
+  /** Whose policy chose the provider. Missing if the caller named a model. */
+  route: z.string().optional(),
+  /** In the order they were made. */
+  attempts: z.array(attempt).optional(),
+  /** Who answered, or was the last to fail. Missing if the request never got that far. */
   provider: z.string().optional(),
   model: z.string().optional(),
   stream: z.boolean().optional(),
@@ -38,7 +56,7 @@ export const defaultName = "traces";
 /** How many traces wait in our memory while Redis is away. */
 const maxInMemory = 1000;
 
-/** How many wait in Redis while the worker is away. About 40 MB. */
+/** How many wait in Redis while the worker is away. 40 to 70 MB. */
 const maxInRedis = 100_000;
 
 // Redis can also drop the oldest by itself, but then nobody would know.

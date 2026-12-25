@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { Database } from "./database.ts";
-import { apiKeys, teams } from "./schema.ts";
+import { apiKeys, type Policy, routes, teams } from "./schema.ts";
 
 type NewTeam = typeof teams.$inferInsert & Pick<typeof apiKeys.$inferInsert, "requestsPerMinute">;
 
@@ -22,13 +22,31 @@ export async function createTeam(
   return key;
 }
 
-/** Finds the team that a key belongs to. */
+/** A team's policies, by the names of its routes. */
+export type Routes = Map<string, Policy>;
+
+/** Finds the team that a key belongs to. In one question to Postgres, because every request asks. */
 export async function findTeam(db: Database, key: string) {
-  const [team] = await db
-    .select({ id: apiKeys.teamId })
+  const rows = await db
+    .select({ id: apiKeys.teamId, route: routes })
     .from(apiKeys)
+    .leftJoin(routes, eq(routes.teamId, apiKeys.teamId))
     .where(eq(apiKeys.keyHash, hashKey(key)));
-  return team;
+  const [first] = rows;
+  if (!first) return undefined;
+  // A team without routes comes back as one row with an empty route.
+  const named: Routes = new Map(
+    rows.flatMap(({ route }) => (route ? [[route.name, route.policy]] : [])),
+  );
+  return { id: first.id, routes: named };
+}
+
+/** Creates a route, or changes the policy of the one with this name. */
+export async function saveRoute(db: Database, route: typeof routes.$inferInsert) {
+  await db
+    .insert(routes)
+    .values(route)
+    .onConflictDoUpdate({ target: [routes.teamId, routes.name], set: { policy: route.policy } });
 }
 
 /**

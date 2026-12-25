@@ -15,6 +15,13 @@
       "when": 1798115860609,
       "tag": "0001_create-traces",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798182017920,
+      "tag": "0002_create-routes",
+      "breakpoints": true
     }
   ]
 }
