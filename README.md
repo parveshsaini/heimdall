@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. The live site stays on a fake LLM until spending can be limited. Every request leaves a trace that its team can look up. Limits, guardrails and caching come next, so a team's limits are saved but **not enforced yet**.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. Teams have limits on requests per minute and monthly budgets, and every request leaves a trace with its cost. Guardrails and caching come next, so a team's blocked topics are saved but **not enforced yet**.
 
 ## Try it
 
@@ -31,7 +31,7 @@ The official OpenAI libraries work too. Set the base URL to `http://localhost:30
 curl localhost:3000/api/traces/<id> -H "Authorization: Bearer <api_key>"
 ```
 
-It shows who answered, how long it took, the token counts, and why it failed if it did. `attempts` lists every provider we tried, why, and what went wrong. A `status` of 499 means that the caller left. It never shows what was said, because we don't store that. A new request takes about a second to appear.
+It shows who answered, how long it took, the token counts, what it cost, and why it failed if it did. `attempts` lists every provider we tried, why, and what went wrong. A `status` of 499 means that the caller left. It never shows what was said, because we don't store that. A new request takes about a second to appear.
 
 **With real models:** put `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ANTHROPIC_API_KEY` in `.env` and run `pnpm dev real`. This costs money.
 
@@ -72,6 +72,34 @@ curl localhost:3000/api/routes -H "Authorization: Bearer <api_key>"
 All gateways share the breakers through Redis. In a trace, `attempts` also lists a provider that was left out, with the error `its circuit breaker is open`. The reason `half-open` marks a test, and `last resort` a provider that was asked only because nobody else was left.
 
 **Try it:** the header `X-Tomato-Chaos: fail-provider=openai` makes us treat OpenAI as failing for that request. `fail-provider=openai,gemini,claude` fails them all, and gives a 503. Such failures open breakers for your team alone.
+
+## Limits and budgets
+
+| Limit | Belongs to | Starts again | `code` of the 429 |
+|---|---|---|---|
+| Requests per minute | One API key | Each request counts for 60 seconds. `retry-after` says how long to wait | `rate_limit_exceeded` |
+| A budget in rupees, in tokens, or both | A team, with all its keys | On the 1st of the month | `insufficient_quota` |
+| A budget in dollars, `EVAL_DAILY_CAP_USD` | All test teams together | Every day | `daily_cap_reached` |
+
+Months and days begin at midnight in India. A limit of `0` allows nothing. A refused request costs nothing and doesn't count.
+
+**While a request runs,** the most it could cost is set aside from the budget. Otherwise fifty requests at the same moment could all spend the same last rupee. What it didn't need comes back when it ends. A request may start while any money is left, so the last one can go a little over the budget.
+
+**Send `max_completion_tokens`** if your budget is small and you send many requests at once. Without it we set aside enough for the longest possible answer, 128,000 tokens. That is ₹6 with the cheapest model and ₹30 with Gemini.
+
+**What have we used this month?**
+
+```sh
+curl localhost:3000/api/usage -H "Authorization: Bearer <api_key>"
+```
+
+```json
+{"since": "2026-11-30T18:30:00.000Z", "spent_inr": 1.284, "budget_inr": 500, "tokens": 96120, "budget_tokens": null}
+```
+
+The cost follows from the provider's own token counts and a fixed rate of ₹93 for a dollar, `USD_TO_INR`. If an answer breaks off or its caller leaves, the provider never sends the counts, so we estimate them from the text. The trace says so with `cost_estimated`. A provider that fails before it begins to answer costs nothing.
+
+**If Redis is away,** requests are let in without a check, except where a limit is `0`. Their cost still reaches the ledger in Postgres, and counts once Redis is back.
 
 ## Run the checks
 
@@ -123,8 +151,8 @@ Add `--model claude-haiku-5-5` to choose which model answers.
 | Name | Port | What it does |
 |---|---|---|
 | `gateway` | 4000 | Answers `/v1/chat/completions`. `/health` says whether it is running. Uses the real providers, unless `MOCK_PROVIDER_URL` is set. Then the fake LLM takes the place of all of them |
-| `control-plane` | 4001 | Creates teams and API keys, for now only through the two test endpoints. Keeps routes and shows traces |
-| `trace-worker` | none | Moves traces from the queue in Redis to Postgres. While it is stopped, they wait |
+| `control-plane` | 4001 | Creates teams and API keys, for now only through the two test endpoints. Keeps routes, and shows traces and usage |
+| `trace-worker` | none | Moves traces and costs from their queues in Redis to Postgres. While it is stopped, they wait |
 | `mock-provider` | 4010 | The fake LLM. It speaks OpenAI's format, costs nothing, and repeats what it was sent |
 
 **Test endpoints:** `/api/eval/team` and `/api/eval/providers` need no login, so they return a 404 unless `EVAL_HOOKS_ENABLED` is `true`. Every setting of a team is optional. Without one there is no limit, while `0` allows nothing.
@@ -152,7 +180,7 @@ ssh root@<server> 'cat > setup.sh && bash setup.sh <hostname>' < deploy/setup-se
 ssh root@<server> 'cd /srv/tomato && docker build --tag ghcr.io/parveshsaini/tomato/services:$(git rev-parse HEAD) . && deploy/start.sh'
 ```
 
-The settings are in `/etc/tomato.env` on the server. The test endpoints are off there until you set `EVAL_HOOKS_ENABLED=true` and run `deploy/start.sh` again.
+The settings are in `/etc/tomato.env` on the server. Run `deploy/start.sh` again after changing them. A new server has the test endpoints off, and answers with the fake LLM. For real answers, put `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ANTHROPIC_API_KEY` in the place of `MOCK_PROVIDER_URL`.
 
 ## Why it is built this way
 

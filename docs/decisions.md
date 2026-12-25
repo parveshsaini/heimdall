@@ -67,3 +67,19 @@
 | `temperature` and `top_p` are dropped for Claude | Asking another provider instead | It refuses both. Many clients always send them, and would then never reach it |
 | Claude is told in words to answer in JSON, and to call tools first | Trusting its settings alone | Without a schema, it wrapped the JSON in other text 20 of 20 times. With a schema, it called the tool 0 of 20 times and made up the answer. With the sentences, both went right every time |
 | Instructions without a question are sent as the question | Passing them on | OpenAI answers them, but Gemini and Claude refuse |
+| What a request may cost is set aside before it starts, and swapped for the real cost when it ends | Adding up costs afterwards | Fifty requests at the same moment would all see the same last rupee, and all get through |
+| A request may start while any money is left | Only if the most it can cost still fits | Nearly every request costs far less than it could, so teams would be stopped long before their budget is used up. The last request can go over it |
+| Without a token limit from the caller, the longest possible answer is set aside | A typical one | A budget must hold even for the longest. A team with a small budget and many requests at once should send a limit |
+| From the budget that test teams share, 16,000 tokens are set aside at most | The longest possible answer, as for a team | About eighty requests at once would look like a whole day's money, and cost almost nothing |
+| One script in Redis checks every limit and sets the money aside | Several steps, or Postgres | Nothing can come between the check and the change, also with two gateways. It takes about a millisecond |
+| Every cost is a row in Postgres, and Redis holds only totals | Trusting Redis alone | If Redis loses its data, the totals are added up again from the rows |
+| Without Redis, requests are let in, unless a limit is zero | Refusing them all | Our own outage shouldn't stop a team's support chat. The costs are still recorded, and count afterwards |
+| Budgets start again on the 1st, and the shared one every day, at midnight in India | 30 days after a team began, or midnight in London | Teams plan their money by the calendar month, and they are in India |
+| A dollar is always ₹93, and every row says so | The rate of the day | The same answer costs the same tomorrow. After a change, old rows still show how their cost came about |
+| An answer that breaks off is paid for, by an estimate that is marked as one | Counting it as free | The provider charges us for what it wrote, but tells us the counts only at the end |
+| Requests per minute belong to a key, and budgets to a team | Both to a key | A team can't get around its budget with a second key |
+| Each request counts for 60 seconds | Counting by the clock's minute | Twice the limit would get through around the full minute |
+| Refused requests don't count | Counting them | A client that keeps trying would lock itself out for good |
+| Our own 429s tell OpenAI's libraries not to try again | Saying nothing | They would wait and try twice more, and the caller would never hear of the limit |
+| All test teams share one daily budget | A budget for each | Anyone can create as many test teams as they like, so only a common one protects our money |
+| Costs wait in a Redis queue as well, but none is ever dropped | A queue with an end, as for traces | A lost trace is a gap in a chart. A lost cost is wrong for good |
