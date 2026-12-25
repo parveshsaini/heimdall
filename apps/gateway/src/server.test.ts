@@ -64,9 +64,19 @@ async function closedAddress() {
 
 type Options = { db?: Database; timeLimit?: number; logger?: boolean };
 
-function createTestGateway(providerUrl: string, options: Options) {
-  const provider = { name: "fake", url: providerUrl, apiKey: providerKey, model: "fake-1" };
-  return createGateway({ db: database.db, providers: [provider], traces: queue, ...options });
+const fake = (url: string, model = "fake-1") => ({
+  ...{ name: "fake", url, apiKey: providerKey, model },
+  ...{ price: { input: 1, output: 1 }, quality: 1 },
+});
+
+function createTestGateway(providerUrl: string, { timeLimit = 60_000, ...options }: Options) {
+  return createGateway({
+    db: database.db,
+    providers: [fake(providerUrl)],
+    traces: queue,
+    timeLimits: { attempt: timeLimit, total: timeLimit },
+    ...options,
+  });
 }
 
 async function startGateway(providerUrl: string, options: Options = {}) {
@@ -128,17 +138,19 @@ describe("the reply", () => {
   test("leaves out what only one provider sends", async () => {
     const provider = await scriptedProvider((response) =>
       response.end(
-        JSON.stringify({
+        `data: ${JSON.stringify({
           id: "theirs",
           system_fingerprint: "fp_1",
-          choices: [{ message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+          choices: [
+            { index: 0, delta: { role: "assistant", content: "hi" }, finish_reason: "stop" },
+          ],
           usage: {
             prompt_tokens: 3,
             completion_tokens: 1,
             total_tokens: 4,
             prompt_tokens_details: { cached_tokens: 2 },
           },
-        }),
+        })}\n\n`,
       ),
     );
     const body = await (await chat(await startGateway(provider), "hello")).json();
@@ -168,14 +180,10 @@ describe("the reply", () => {
 
 test("a model asked for by name answers itself, and any other name gets the first provider", async () => {
   const server = await startProvider(createMockProvider(providerKey));
-  const fake = { name: "fake", url: server, apiKey: providerKey };
   const app = createGateway({
     db: database.db,
     traces: queue,
-    providers: [
-      { ...fake, model: "first" },
-      { ...fake, model: "second" },
-    ],
+    providers: [fake(server, "first"), fake(server, "second")],
   });
   cleanUps.push(() => app.close());
   const gateway = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -208,6 +216,9 @@ describe("what the provider receives", () => {
       model: "fake-1",
       messages: [{ role: "user", content: "hello" }],
       reasoning_effort: "none",
+      // Although the caller wants the answer in one piece.
+      stream: true,
+      stream_options: { include_usage: true },
     });
     expect(received?.headers.authorization).toBe(`Bearer ${providerKey}`);
     expect(JSON.stringify(received)).not.toContain(key);
@@ -384,8 +395,9 @@ describe.each(bothWays)("when the provider fails, $way", ({ stream }) => {
 
   test("our log says why, but never quotes a message", async () => {
     // At the start, because a JSON error quotes only the first ten characters.
-    const reply = `${stream ? "data: " : ""}+9876543210 called\n\n`;
-    const provider = await scriptedProvider((response) => response.end(reply));
+    const provider = await scriptedProvider((response) =>
+      response.end("data: +9876543210 called\n\n"),
+    );
     const written = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const gateway = await startGateway(provider, { logger: true });
     await chat(gateway, "Call me on 9123456780", { fields: { stream } });
@@ -551,12 +563,6 @@ describe("the trace", () => {
 
   test.each(bothWays)("of an answer, $way", async ({ stream }) => {
     const provider = await scriptedProvider(async (response) => {
-      if (!stream) {
-        const message = { role: "assistant", content: "hi" };
-        const choices = [{ message, finish_reason: "stop" }];
-        response.end(JSON.stringify({ choices, usage: counts }));
-        return;
-      }
       response.write(chunk({ role: "assistant", content: "" }));
       await sleep(200);
       response.write(chunk({ content: "hi" }));
@@ -577,8 +583,17 @@ describe("the trace", () => {
       teamId: expect.stringMatching(/^[\da-f-]{36}$/),
       startedAt: expect.any(Date),
       requestedModel: "auto",
+      route: "default",
       provider: "fake",
       model: "fake-1",
+      attempts: [
+        {
+          provider: "fake",
+          model: "fake-1",
+          reason: "cheapest",
+          durationMs: expect.any(Number),
+        },
+      ],
       stream,
       status: 200,
       durationMs: expect.any(Number),
@@ -586,12 +601,11 @@ describe("the trace", () => {
       completionTokens: 1,
       ...(stream && { firstTokenMs: expect.any(Number) }),
     });
-    expect(trace.durationMs).toBeGreaterThan(stream ? 390 : 0);
-    if (stream) {
-      // The empty piece at the start isn't an answer yet.
-      expect(trace.firstTokenMs).toBeGreaterThan(190);
-      expect(trace.firstTokenMs).toBeLessThan(trace.durationMs - 150);
-    }
+    expect(trace.durationMs).toBeGreaterThan(390);
+    // The empty piece at the start isn't an answer yet.
+    const begun = stream ? trace.firstTokenMs : trace.attempts?.[0]?.durationMs;
+    expect(begun).toBeGreaterThan(190);
+    expect(begun).toBeLessThan(trace.durationMs - 150);
   });
 
   test("of a stream that calls a tool also has a time for its first piece", async () => {
@@ -632,6 +646,7 @@ describe("the trace", () => {
     expect(trace).toMatchObject(expected);
     expect(trace.teamId === undefined).toBe(expected.status === 401);
     expect(trace.provider).toBeUndefined();
+    expect(trace.attempts).toBeUndefined();
     expect(JSON.stringify(trace)).not.toContain("9123456780");
   });
 
@@ -643,6 +658,10 @@ describe("the trace", () => {
       model: "fake-1",
       status: 503,
       error: "fake answered with status 500",
+      attempts: [
+        { reason: "cheapest", error: "fake answered with status 500" },
+        { reason: "retry", error: "fake answered with status 500" },
+      ],
     });
     expect(trace.promptTokens).toBeUndefined();
   });
@@ -668,7 +687,8 @@ describe("the trace", () => {
       await response.text();
     });
 
-    expect(trace).toMatchObject({ status: 503, error: expect.stringMatching(/^fake /) });
+    const error = expect.stringMatching(/^fake /);
+    expect(trace).toMatchObject({ status: 503, error, attempts: [{ error }] });
   });
 
   test.each(bothWays)("of a caller who left, $way", async ({ stream }) => {
@@ -689,6 +709,7 @@ describe("the trace", () => {
     });
 
     expect(trace).toMatchObject({ provider: "fake", status: 499 });
+    expect(trace.attempts).toHaveLength(1);
     expect(trace.error).toBeUndefined();
   });
 

@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { type Database, findTeam } from "@tomato/db";
+import { type Database, findTeam, type Routes } from "@tomato/db";
 import { readBearer } from "@tomato/shared/bearer";
 import { readAnyBodyAsJson } from "@tomato/shared/json-body";
 import type { TraceQueue } from "@tomato/shared/trace-queue";
@@ -7,16 +7,23 @@ import type { FastifyPluginCallback, FastifyReply, FastifyRequest } from "fastif
 import { z } from "zod";
 import { type ChatRequest, chatRequest } from "./chat-request.ts";
 import { ApiError, toApiError } from "./errors.ts";
-import { type Chunk, complete, stream } from "./provider.ts";
-import type { Providers } from "./providers.ts";
-import { startTrace, traceError, traceModelName, traceUsage } from "./trace.ts";
+import { askInLine, type TimeLimits } from "./fallback.ts";
+import { type Chunk, join, saysSomething } from "./provider.ts";
+import type { RankedProvider } from "./providers.ts";
+import { chooseProviders, createSpeeds, readChaos } from "./routing.ts";
+import { reasonFor, startTrace, traceModelName, traceUsage } from "./trace.ts";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    routes: Routes;
+  }
+}
 
 export type ChatOptions = {
   db: Database;
-  providers: Providers;
+  providers: RankedProvider[];
   traces: TraceQueue;
-  /** Milliseconds to wait for an answer, or for the next piece of a stream. */
-  timeLimit?: number;
+  timeLimits?: TimeLimits;
 };
 
 // Room for about two million tokens of English.
@@ -24,7 +31,8 @@ const bodyLimit = 10 * 1024 * 1024;
 
 /** `POST /v1/chat/completions`, the path of every request, from top to bottom. */
 export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => {
-  const { db, providers, traces, timeLimit = 60_000 } = options;
+  const { db, providers, traces, timeLimits = { attempt: 10_000, total: 60_000 } } = options;
+  const speeds = createSpeeds();
   readAnyBodyAsJson(app);
   // Before the key is checked, so that refused requests leave a trace too.
   app.addHook("onRequest", async (request, reply) => startTrace(request, reply, traces));
@@ -38,33 +46,37 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
       const body = parse(request.body);
       traceModelName(trace, body.model);
       trace.stream = body.stream ?? false;
-      // A model we don't know, such as "auto", goes to the usual provider.
-      const provider = providers.find(({ model }) => model === body.model) ?? providers[0];
-      trace.provider = provider.name;
-      trace.model = provider.model;
-      const limits = { caller: untilCallerLeaves(reply), timeLimit };
+      const { route, line } = chooseProviders(body.model, request.routes, providers, speeds);
+      trace.route = route;
+      const ask = <T>(finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>) =>
+        askInLine(line, body, finish, {
+          chaos: readChaos(request.headers["x-tomato-chaos"]),
+          speeds,
+          caller: untilCallerLeaves(reply),
+          timeLimits,
+          trace,
+          log: request.log,
+        });
       const heading = {
         id: `chatcmpl-${request.id}`,
         created: Math.floor(Date.now() / 1000),
-        // What answered, not what was asked for. Names we don't know are routed too.
-        model: provider.model,
       };
 
+      // The model is the one that answered, not the one that was asked for.
       if (!body.stream) {
-        const answer = await complete(provider, body, limits);
-        traceUsage(trace, answer.usage);
-        return { ...heading, object: "chat.completion", ...answer };
+        const { model, answer } = await ask(join);
+        const { choices, usage } = answer;
+        if (usage) traceUsage(trace, usage);
+        return { ...heading, object: "chat.completion", model, choices, usage };
       }
 
-      const chunks = stream(provider, body, limits);
-      // Wait for the first piece. Until something is sent, a failure can still have its own status.
-      const first = await chunks.next();
-      if (first.done) throw new Error("The stream ended without an answer or an error");
+      // The answer has begun, but nothing is sent yet. So a failure could still have its own status.
+      const { model, answer } = await ask((chunks) => chunks);
       const withUsage = body.stream_options?.include_usage === true;
       return reply
         .type("text/event-stream")
         .header("cache-control", "no-cache")
-        .send(Readable.from(toEvents(heading, first.value, chunks, withUsage, request, reply)));
+        .send(Readable.from(toEvents({ ...heading, model }, answer, withUsage, request, reply)));
     },
   );
   done();
@@ -84,6 +96,7 @@ async function authenticate(db: Database, request: FastifyRequest) {
     });
   }
   request.trace.teamId = team.id;
+  request.routes = team.routes;
 }
 
 /** Fastify's own `request.signal` can't do this. It aborts as soon as the body has been read. */
@@ -106,25 +119,20 @@ function parse(body: unknown): ChatRequest {
 /** Writes the pieces as server-sent events, and ends with an error event if the answer breaks off. */
 async function* toEvents(
   heading: object,
-  first: Chunk,
-  rest: AsyncIterable<Chunk>,
+  chunks: AsyncIterable<Chunk>,
   withUsage: boolean,
   request: FastifyRequest,
   reply: FastifyReply,
 ) {
   const { trace, log } = request;
   const event = (data: object) => `data: ${JSON.stringify(data)}\n\n`;
-  const show = (chunk: Chunk) => {
-    if (saysSomething(chunk)) trace.firstTokenMs ??= Math.ceil(reply.elapsedTime);
-    return event({ ...heading, object: "chat.completion.chunk", ...chunk });
-  };
   try {
-    yield show(first);
-    for await (const chunk of rest) {
+    for await (const chunk of chunks) {
       if (chunk.usage) traceUsage(trace, chunk.usage);
       // Many clients read choices[0] without checking that it exists.
       if (chunk.usage && !withUsage) continue;
-      yield show(chunk);
+      if (saysSomething(chunk)) trace.firstTokenMs ??= Math.ceil(reply.elapsedTime);
+      yield event({ ...heading, object: "chat.completion.chunk", ...chunk });
     }
     yield "data: [DONE]\n\n";
   } catch (error) {
@@ -132,12 +140,9 @@ async function* toEvents(
     const shown = toApiError(error);
     if (shown.status >= 500) log.error(error);
     trace.status = shown.status;
-    traceError(trace, error);
+    trace.error = reasonFor(error);
+    const lastAttempt = trace.attempts?.at(-1);
+    if (lastAttempt) lastAttempt.error = trace.error;
     yield event(shown.body);
   }
-}
-
-/** Some providers open with an empty piece. */
-function saysSomething({ choices: [choice] }: Chunk) {
-  return Boolean(choice?.delta.content || choice?.delta.tool_calls?.length);
 }

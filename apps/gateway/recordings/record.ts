@@ -33,9 +33,7 @@ const wrongRequest = {
 for (const provider of realProviders(process.env)) {
   await mkdir(`${import.meta.dirname}/${provider.name}`, { recursive: true });
   await record("answer", provider, answer);
-  await record("answer-streamed", provider, { ...answer, stream: true });
   await record("two-tools", provider, twoTools);
-  await record("two-tools-streamed", provider, { ...twoTools, stream: true });
   await record("wrong-request", provider, wrongRequest);
   await record("wrong-key", { ...provider, apiKey: "wrong" }, answer);
 }

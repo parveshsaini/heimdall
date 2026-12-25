@@ -3,7 +3,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { ProviderError, toApiError } from "./errors.ts";
 
 /** What we know about a request so far. Each part of the path adds what it learns. */
-type Notes = Partial<Trace>;
+export type Notes = Partial<Trace>;
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -24,10 +24,9 @@ export function startTrace(request: FastifyRequest, reply: FastifyReply, queue: 
   });
 }
 
-/** Notes why a request failed. Most messages can quote the caller, so of those only the code. */
-export function traceError(notes: Notes, error: unknown) {
-  notes.error =
-    (error instanceof ProviderError ? error.message : toApiError(error).code) ?? undefined;
+/** Why something failed. Most messages can quote the caller, so of those only the code. */
+export function reasonFor(error: unknown) {
+  return (error instanceof ProviderError ? error.message : toApiError(error).code) ?? undefined;
 }
 
 /** Callers can send any text as a name, even a long one, or one that Postgres can't store. */
