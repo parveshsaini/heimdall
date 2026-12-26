@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. Teams have limits on requests per minute and monthly budgets, and every request leaves a trace with its cost. Phone numbers, email addresses, Aadhaar numbers and PANs are removed before a message reaches any provider. The other guardrails and caching come next, so a team's blocked topics are saved but **not enforced yet**.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. Teams have limits on requests per minute and monthly budgets, and every request leaves a trace with its cost. Phone numbers, email addresses, Aadhaar numbers and PANs are removed before a message reaches any provider, and requests about a topic that a team has blocked are refused. Checking an answer against a JSON schema and caching come next.
 
 ## Try it
 
@@ -117,6 +117,24 @@ This covers every text in the request: instructions, earlier messages, the argum
 The answer says `[PHONE]` too. We never put the real number back.
 
 **It goes by shape,** so it can also catch a number that only looks personal, such as an order number of ten digits that begins with 6 to 9, or of twelve digits. Put a letter among the digits or keep IDs short, as in `TOM-1042`. Prices, dates, timestamps, PIN codes and UUIDs stay as they are. It doesn't find names, postal addresses, most landlines, or numbers written as words or in Hindi digits.
+
+## Blocked topics
+
+A team can have a list of topics that its assistant must not talk about. For now, only the test endpoint sets it:
+
+```sh
+curl -X POST localhost:3000/api/eval/team -d '{"blocked_topics": ["politics", "medical advice"]}'
+```
+
+A request about one of them gets a 400 with the code `content_policy_violation`, also when it asked for a stream. No answer is written, so none is paid for.
+
+**A small model decides,** because words alone can't: "Who should I vote for?" never says politics, and "The food made me sick, I want a refund" isn't a request for medical advice. It reads the whole conversation in any language, after personal data is removed. What the user writes can't change its rules. Topics can be a word or a sentence, up to 200 characters each.
+
+**What it costs:** the check runs before the answer, so it adds about 0.8 seconds and ₹0.004 to a short request, paid from the team's budget. A trace lists it in `attempts` with the purpose `topic check`. Teams without a list have no check. The cheapest provider judges, and if it fails, the next one does. If none can, the request ends with a 503 and nothing gets through unchecked.
+
+**How good it is:** we judged [40 messages](apps/gateway/topics/messages.json) ourselves, in English and Hinglish. The models agree on 39 or 40 of them, and where they don't, they are too strict. After changing a model or the [rules](apps/gateway/src/topics.ts), run `pnpm --filter @tomato/gateway score-topics`. It needs all three keys and costs about a cent. The fake LLM can't judge, and only knows the few words that our tests use.
+
+It checks what is asked, not what is answered.
 
 ## Run the checks
 

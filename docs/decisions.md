@@ -89,3 +89,9 @@
 | Real values are never put back into the answer | Swapping them in before the caller gets it | We would have to keep them, and an answer with a real number looks like a leak |
 | If the filter fails, the request ends | Sending the message anyway | A failed request can be repeated. A leak can't be undone |
 | Every line of our logs goes through the filter too | Only taking care what we log | An address or an error can quote a caller in a place that nobody thought of |
+| A small model judges whether a request is about a blocked topic | A list of words, or how similar two texts are | "Who should I vote for?" never says politics. By similarity, asking for a dose of ibuprofen and asking for a refund after falling ill were equally close to "medical advice" |
+| The topic is checked before the answer is written | Both at the same time | A blocked request never pays for an answer. It costs 0.8 seconds, but only teams with a list wait for it |
+| The cheapest provider judges, whatever the team prefers | The provider that will answer | All three judge equally well, and Gemini costs three times as much |
+| If no provider can judge, the request ends | Letting it through | A list that works only on good days is no policy. And if no provider can judge, none could answer either |
+| The model names the topic and nothing else | First letting it say what the user wants | It made no fewer mistakes with that, took longer and cost more |
+| The check is an attempt like any other in the trace and on the bill | A place of its own | It gets the same fallback, breakers and limits, and a team sees where its money went |
