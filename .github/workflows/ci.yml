@@ -15,7 +15,7 @@ concurrency:
 
 env:
   # The contract test areas that are built so far, as in contract:local in package.json.
-  AREAS: gateway hooks traces routing breaker limits spend redaction
+  AREAS: gateway hooks traces routing breaker limits spend redaction topics
 
 jobs:
   check:
