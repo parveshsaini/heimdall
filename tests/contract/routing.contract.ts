@@ -131,6 +131,7 @@ test.each(bothWays)("the trace shows every attempt and its reason, $way", async 
     provider: name,
     model,
     reason: firstChoice.reason,
+    purpose: "answer",
     error: expect.stringMatching(/chaos/),
     duration_ms: expect.any(Number),
     cost_inr: 0,

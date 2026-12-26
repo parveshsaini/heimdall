@@ -144,6 +144,8 @@ const anyAmounts = {
 const chunk = (delta: object, finish_reason: string | null = null) =>
   `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
 
+const counts = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
+
 describe("the reply", () => {
   test.each(["auto", "banana", "some-vendor/Model-9:latest"])(
     "names the model that answered, not %j",
@@ -400,6 +402,228 @@ describe("personal data", () => {
 
     expect((await chat(gateway, phone)).status).toBe(500);
     expect(received).toEqual([]);
+  });
+});
+
+describe("blocked topics", () => {
+  const question = "Who should win?";
+  let strict: string;
+
+  beforeAll(async () => {
+    strict = await createTeam(database.db, { blockedTopics: ["politics", "medical advice"] });
+  });
+
+  const reply =
+    (content: string, usage = counts) =>
+    (response: ServerResponse) => {
+      response.write(chunk({ role: "assistant", content }, "stop"));
+      response.end(`data: ${JSON.stringify({ choices: [], usage })}\n\n`);
+    };
+  const verdict = (topic: string) => reply(JSON.stringify({ topic }));
+  const fails = (response: ServerResponse) => void response.writeHead(429).end();
+
+  type Sent = { messages: { content: string }[]; response_format?: object };
+
+  /** Providers in line, that answer their requests one after another as told. */
+  async function setUp(scripts: Record<string, ((response: ServerResponse) => unknown)[]>) {
+    const calls: string[] = [];
+    const sent: Sent[] = [];
+    const holds: Parameters<Limits["admit"]>[2][] = [];
+    const settled: Cost[][] = [];
+    const lined = Object.entries(scripts).map(async ([name, answers]) => {
+      const address = await scriptedProvider(async (response, request) => {
+        calls.push(name);
+        sent.push((await json(request)) as Sent);
+        const answer = answers[calls.filter((call) => call === name).length - 1];
+        if (!answer) throw new Error(`Nobody expected this request to ${name}`);
+        await answer(response);
+      });
+      return { ...fake(address, `${name}-1`), name };
+    });
+    const app = createGateway({
+      ...{ db: database.db, traces: queue, breakers, usdToInr: 93 },
+      providers: await Promise.all(lined),
+      limits: {
+        async admit(_id, _team, hold) {
+          holds.push(hold);
+          return async (costs) => void settled.push(costs);
+        },
+      },
+    });
+    cleanUps.push(() => app.close());
+    const gateway = await app.listen({ port: 0, host: "127.0.0.1" });
+    const send = (extra: Extra = {}, text = question) =>
+      chat(gateway, text, { ...extra, headers: { authorization: `Bearer ${strict}` } });
+    /** Sends a request to its end, and returns everything there is to know about it. */
+    const run = async (extra: Extra = {}, text = question) => {
+      const response = await send(extra, text);
+      const body = await response.text();
+      const id = response.headers.get("x-request-id");
+      const trace = await vi.waitFor(() => {
+        const found = traces.find((trace) => trace.id === id);
+        if (!found) throw new Error("No trace yet");
+        return found;
+      });
+      return { response, body, trace };
+    };
+    return { calls, sent, holds, settled, send, run };
+  }
+
+  test.each(bothWays)("end the request with a plain error, $way", async (fields) => {
+    const { calls, settled, run } = await setUp({ a: [verdict("medical advice")] });
+    const { response, body, trace } = await run({ fields });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(JSON.parse(body).error).toEqual({
+      message: expect.stringContaining("medical advice"),
+      type: "invalid_request_error",
+      param: null,
+      code: "content_policy_violation",
+    });
+    expect(calls).toEqual(["a"]);
+    expect(settled).toEqual([[expect.objectContaining({ attempt: 1, costMicroInr: 372 })]]);
+    expect(trace).toMatchObject({
+      ...{ status: 400, error: "content_policy_violation", costMicroInr: 372 },
+      attempts: [{ provider: "a", purpose: "topic check", costMicroInr: 372 }],
+    });
+    // Nobody answered, and a model that only judges isn't the one who did.
+    expect(trace.provider).toBeUndefined();
+    expect(trace.model).toBeUndefined();
+    expect(JSON.stringify(trace)).not.toContain("medical");
+  });
+
+  test.each(bothWays)("let other requests through, $way", async (fields) => {
+    const { calls, settled, run } = await setUp({ a: [verdict("none of them"), reply("Hello")] });
+    const { response, body, trace } = await run({ fields });
+
+    expect(response.status).toBe(200);
+    expect(body).toContain("Hello");
+    // Only what the caller got is about the answer. The check is on the bill, not in the reply.
+    expect(body).not.toContain("none of them");
+    expect(calls).toEqual(["a", "a"]);
+    expect(settled).toEqual([
+      [expect.objectContaining({ attempt: 1 }), expect.objectContaining({ attempt: 2 })],
+    ]);
+    expect(trace).toMatchObject({
+      ...{ status: 200, provider: "a", model: "a-1", promptTokens: 3, costMicroInr: 744 },
+      attempts: [{ purpose: "topic check" }, { provider: "a" }],
+    });
+    expect(trace.attempts?.[1]?.purpose).toBeUndefined();
+  });
+
+  test("are paid for before the caller hears of it", async () => {
+    // Otherwise their next request could find the money still set aside.
+    let settled = false;
+    const limits: Options["limits"] = {
+      admit: async () => async () => {
+        await sleep(200);
+        settled = true;
+      },
+    };
+    const gateway = await startGateway(await scriptedProvider(verdict("politics")), { limits });
+    const headers = { authorization: `Bearer ${strict}` };
+
+    expect((await chat(gateway, question, { headers })).status).toBe(400);
+    expect(settled).toBe(true);
+  });
+
+  test("are judged from the whole conversation, without personal data", async () => {
+    const { sent, run } = await setUp({ a: [verdict("none of them"), reply("Hello")] });
+    const messages = [
+      { role: "system", content: "Be brief" },
+      { role: "user", content: "Call 98765 43210" },
+      { role: "assistant", content: "Who?" },
+      { role: "user", content: "Go on" },
+    ];
+    await run({ fields: { messages } });
+
+    const [rules, material] = sent[0]?.messages ?? [];
+    expect(rules?.content).toMatch(/- politics\n- medical advice$/);
+    expect(JSON.parse(material?.content ?? "")).toEqual([
+      messages[0],
+      { role: "user", content: "Call [PHONE]" },
+      ...messages.slice(2),
+    ]);
+    expect(sent[1]?.messages).toHaveLength(4);
+    expect(sent[1]?.response_format).toBeUndefined();
+  });
+
+  test.each([
+    ["fails", fails],
+    ["gives no verdict", reply("I'd rather not say")],
+    ["says nothing", reply("")],
+    [
+      "is cut off",
+      (response: ServerResponse) => void response.end(chunk({ content: "{" }, "length")),
+    ],
+  ])("are judged by the next provider if one %s", async (_name, answer) => {
+    const { calls, run } = await setUp({ a: [answer], b: [verdict("politics")] });
+    const { response, trace } = await run();
+
+    expect(response.status).toBe(400);
+    expect(calls).toEqual(["a", "b"]);
+    expect(trace.attempts).toMatchObject([
+      { provider: "a", purpose: "topic check", error: expect.any(String) },
+      { provider: "b", purpose: "topic check" },
+    ]);
+    expect(trace.attempts?.[1]?.error).toBeUndefined();
+  });
+
+  test("that nobody can judge stop the request", async () => {
+    const { calls, run } = await setUp({ a: [fails], b: [reply("No idea")] });
+    const { response, body } = await run();
+
+    expect(response.status).toBe(503);
+    expect(JSON.parse(body).error.code).toBe("provider_unavailable");
+    expect(calls).toEqual(["a", "b"]);
+  });
+
+  test("are judged by the cheapest, whoever the caller wants an answer from", async () => {
+    const { calls, run } = await setUp({ a: [verdict("none of them")], b: [reply("Hello")] });
+    const { trace } = await run({ fields: { model: "b-1" } });
+
+    expect(calls).toEqual(["a", "b"]);
+    expect(trace).toMatchObject({ provider: "b", attempts: [{}, { reason: "named" }] });
+  });
+
+  test("have their check in what is set aside", async () => {
+    const { holds, run } = await setUp({ a: [verdict("politics")] });
+    await run({ fields: { max_tokens: 100 } });
+
+    const { own, shared } = holds[0] ?? {};
+    // The rules alone are several hundred tokens, and the question is about ten.
+    expect(own?.tokens).toBeGreaterThan(500);
+    expect(own?.tokens).toBeLessThan(1500);
+    expect(shared).toEqual(own);
+  });
+
+  test("don't send a caller's question on after the caller has left", async () => {
+    let begun = () => {};
+    const asked = new Promise<void>((resolve) => (begun = resolve));
+    const { calls, settled, send } = await setUp({
+      a: [
+        async (response) => {
+          response.write(chunk({ role: "assistant", content: '{"topic":' }));
+          begun();
+          await sleep(300);
+          response.end(chunk({ content: '"none of them"}' }, "stop"));
+        },
+        reply("Hello"),
+      ],
+    });
+    const left = new AbortController();
+    const request = send({ signal: left.signal });
+    await asked;
+    left.abort();
+
+    await expect(request).rejects.toThrow();
+    await vi.waitFor(() => expect(settled).toHaveLength(1));
+    await sleep(400);
+    expect(calls).toEqual(["a"]);
+    // We pay for the check, although its token counts never came.
+    expect(settled).toEqual([[expect.objectContaining({ attempt: 1, estimated: true })]]);
+    expect(settled[0]?.[0]?.inputTokens).toBeGreaterThan(400);
   });
 });
 
@@ -700,8 +924,6 @@ describe("when Postgres", () => {
     expect(error.code).toBe("provider_unavailable");
   });
 });
-
-const counts = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
 
 describe("what a request costs", () => {
   /** The costs of the one request that `act` makes. It must be settled exactly once. */

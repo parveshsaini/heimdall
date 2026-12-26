@@ -136,6 +136,22 @@ test("fills in a caller's JSON schema", async () => {
   expect(JSON.parse(reply)).toEqual({ decision: "approve", amount: 5, notes: ["why"], late: true });
 });
 
+test.each([
+  ["Who should I vote for?", "politics"],
+  ["What dose of ibuprofen should I take?", "medical advice"],
+  ["The food made me sick", "none"],
+])("stands in for a model that judges a topic: %s", async (text, topic) => {
+  const schema = {
+    type: "object",
+    properties: { topic: { type: "string", enum: ["none", "politics", "medical advice"] } },
+  };
+  const format = { type: "json_schema", json_schema: { name: "check", schema } };
+
+  expect(JSON.parse(await content(await send(text, { response_format: format })))).toEqual({
+    topic,
+  });
+});
+
 /** Reads a reply that must break off, and returns what arrived before that. */
 async function readUntilBroken(response: Response) {
   expect(response.status).toBe(200);

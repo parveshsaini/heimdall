@@ -6,7 +6,6 @@ import type { RankedProvider } from "./providers.ts";
 import type { Notes } from "./trace.ts";
 
 type Options = {
-  request: ChatRequest;
   usdToInr: number;
   trace: Notes;
   /** Gets the cost of each attempt that we have to pay for. */
@@ -16,8 +15,13 @@ type Options = {
 export type Bill = ReturnType<typeof openBill>;
 
 /** Collects what a request costs. An attempt that failed can cost money too. */
-export function openBill({ request, usdToInr, trace, settle }: Options) {
-  const measured: { attempt: Attempt; provider: RankedProvider; meter: Meter }[] = [];
+export function openBill({ usdToInr, trace, settle }: Options) {
+  const measured: {
+    attempt: Attempt;
+    provider: RankedProvider;
+    request: ChatRequest;
+    meter: Meter;
+  }[] = [];
   let closed: Promise<void> | undefined;
 
   /** Has done everything but the settling by the time it returns. */
@@ -26,7 +30,7 @@ export function openBill({ request, usdToInr, trace, settle }: Options) {
     for (const attempt of attempts) attempt.costMicroInr = 0;
     trace.costMicroInr = 0;
     const costs: Cost[] = [];
-    for (const { attempt, provider, meter } of measured) {
+    for (const { attempt, provider, request, meter } of measured) {
       if (!meter.accepted) continue;
       const cost = costOf(meter, provider, request, usdToInr);
       const { name, model } = provider;
@@ -41,9 +45,9 @@ export function openBill({ request, usdToInr, trace, settle }: Options) {
 
   return {
     /** Starts the meter for one more attempt. */
-    measure(attempt: Attempt, provider: RankedProvider) {
+    measure(attempt: Attempt, provider: RankedProvider, request: ChatRequest) {
       const meter = newMeter();
-      measured.push({ attempt, provider, meter });
+      measured.push({ attempt, provider, request, meter });
       return meter;
     },
 

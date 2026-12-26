@@ -24,6 +24,7 @@ export const traces: FastifyPluginCallback<{ db: Database }> = (app, { db }, don
         provider: attempt.provider,
         model: attempt.model,
         reason: attempt.reason,
+        purpose: attempt.purpose ?? "answer",
         error: attempt.error ?? null,
         duration_ms: attempt.durationMs,
         cost_inr: inRupees(attempt.costMicroInr),
