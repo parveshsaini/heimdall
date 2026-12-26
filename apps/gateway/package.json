@@ -9,6 +9,7 @@
   "dependencies": {
     "@redis/client": "^6.4.0",
     "@tomato/db": "workspace:*",
+    "@tomato/guardrails": "workspace:*",
     "@tomato/shared": "workspace:*",
     "fastify": "^5.12.10",
     "zod": "^4.6.7"

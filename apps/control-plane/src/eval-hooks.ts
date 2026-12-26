@@ -1,4 +1,5 @@
 import { createTeam, type Database } from "@tomato/db";
+import { redactText } from "@tomato/guardrails/redact";
 import { readAnyBodyAsJson } from "@tomato/shared/json-body";
 import { toMicros } from "@tomato/shared/money";
 import { providers } from "@tomato/shared/providers";
@@ -10,7 +11,8 @@ const topic = z
   .trim()
   .min(1)
   .max(200)
-  .refine((text) => !text.includes("\0"), "Postgres can't store a null character");
+  .refine((text) => !text.includes("\0"), "Postgres can't store a null character")
+  .transform(redactText);
 
 // Missing and null both mean "no limit". Zero means "nothing allowed", so never test for truth.
 const teamSettings = z

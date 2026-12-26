@@ -65,6 +65,7 @@ test.each([
   [{ budget_inr: 0.000001 }, { budget: 1 }],
   [{ budget_inr: 1_000_000_000 }, { budget: 1_000_000_000_000_000 }],
   [{ blocked_topics: ["  politics ", "धर्म"] }, { topics: ["politics", "धर्म"] }],
+  [{ blocked_topics: ["calls to 98765 43210"] }, { topics: ["calls to [PHONE]"] }],
   [{ something_new: true }, {}],
 ])("%j is saved as %j", async (settings, saved) => {
   expect((await createTeam({ payload: settings })).statusCode).toBe(200);
@@ -297,6 +298,8 @@ describe("a team's routes", () => {
     ["a name with a space", "my%20chat", { policy: "fastest" }],
     ["a name with a null character", "a%00b", { policy: "fastest" }],
     ["a name that is too long", "x".repeat(51), { policy: "fastest" }],
+    // The gateway would never find it, because it redacts the names that callers send.
+    ["a name that is personal data", "ABCPE1234F", { policy: "fastest" }],
   ])("refuse %s", async (_name, name, payload) => {
     expect((await save(name, payload)).statusCode).toBe(400);
     expect(await list()).toHaveLength(1);

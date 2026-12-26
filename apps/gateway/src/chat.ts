@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { type Database, findTeam, type Team } from "@tomato/db";
+import { redactAll } from "@tomato/guardrails/redact";
 import { readBearer } from "@tomato/shared/bearer";
 import { readAnyBodyAsJson } from "@tomato/shared/json-body";
 import type { TraceQueue } from "@tomato/shared/trace-queue";
@@ -52,7 +53,8 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
     { bodyLimit, onRequest: (request) => authenticate(db, request) },
     async (request, reply) => {
       const { trace, team } = request;
-      const body = parse(request.body);
+      // From here on, nobody sees what the caller really sent. If this fails, the request ends.
+      const body = redact(parse(request.body));
       traceModelName(trace, body.model);
       trace.stream = body.stream ?? false;
       const { route, line } = chooseProviders(body.model, team.routes, providers, speeds);
@@ -152,6 +154,11 @@ function parse(body: unknown): ChatRequest {
   const param = z.core.toDotPath(issue?.path ?? []) || null;
   const message = issue?.message ?? "The request is not valid";
   throw new ApiError(400, param ? `${param}: ${message}` : message, { param });
+}
+
+/** Without the token limit. One of ten digits is no phone number. */
+function redact({ max_completion_tokens, ...request }: ChatRequest): ChatRequest {
+  return { ...redactAll(request), max_completion_tokens };
 }
 
 /**
