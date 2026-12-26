@@ -6,6 +6,7 @@ import {
   codeWord,
   createTeam,
   expectError,
+  findTrace,
   listProviders,
   user,
 } from "./client.ts";
@@ -68,6 +69,64 @@ describe.each(bothWays)("a JSON schema, $way", ({ stream }) => {
     expect(decision.reason).toBeTypeOf("string");
   }
 });
+
+describe.each(bothWays)("rules that providers don't enforce themselves, $way", ({ stream }) => {
+  const format = (properties: Record<string, object>) => ({
+    type: "json_schema",
+    json_schema: {
+      name: "review",
+      schema: {
+        type: "object",
+        properties,
+        required: Object.keys(properties),
+        additionalProperties: false,
+      },
+    },
+  });
+
+  test("are kept, or the caller gets an error", async () => {
+    const messages = [user("Save this review as JSON: item code abc/77, 9 stars.")];
+    const response_format = format({
+      code: { type: "string", pattern: "^[A-Z]{3}-[0-9]{4}$" },
+      stars: { type: "integer", minimum: 1, maximum: 5 },
+    });
+    const response = await chat(await createTeam(), { messages, response_format, stream });
+
+    // Few models get this right at once. Either way, nobody has to deal with a wrong answer.
+    if (!response.ok) return expectWrongAnswer(response);
+    const reply = await response.text();
+    const pieces = stream ? reply.matchAll(/^data: ({.*)$/gm) : [["", reply]];
+    const texts = Array.from(pieces, ([, piece = ""]) => {
+      const [choice] = JSON.parse(piece).choices;
+      return (choice?.delta ?? choice?.message)?.content ?? "";
+    });
+    const { code, stars } = JSON.parse(texts.join(""));
+    expect(code).toMatch(/^[A-Z]{3}-[0-9]{4}$/);
+    expect([1, 2, 3, 4, 5]).toContain(stars);
+  });
+
+  test("get one correction and no more, and both answers are paid for", async () => {
+    const key = await createTeam();
+    const response = await chat(key, {
+      messages: [user("What is the capital of France?")],
+      response_format: format({ capital: { type: "string", minLength: 5, maxLength: 2 } }),
+      stream,
+    });
+    await expectWrongAnswer(response);
+
+    type Attempt = { purpose: string; cost_inr: number };
+    const trace = await findTrace(key, response.headers.get("x-request-id") ?? "");
+    expect(trace).toMatchObject({ status: 422, error: "json_validation_failed" });
+    // Leaves out providers that refused the schema, or failed.
+    const paid = trace.attempts.filter(({ cost_inr }: Attempt) => cost_inr > 0);
+    expect(paid.map(({ purpose }: Attempt) => purpose)).toEqual(["answer", "repair"]);
+  });
+});
+
+/** A 422, because the official libraries repeat a request after a 5xx. */
+async function expectWrongAnswer(response: Response) {
+  expect((await expectError(response, 422)).code).toBe("json_validation_failed");
+}
 
 test("JSON mode without a schema returns an object", async () => {
   const { text } = await ask(await createTeam(), {

@@ -95,3 +95,10 @@
 | If no provider can judge, the request ends | Letting it through | A list that works only on good days is no policy. And if no provider can judge, none could answer either |
 | The model names the topic and nothing else | First letting it say what the user wants | It made no fewer mistakes with that, took longer and cost more |
 | The check is an attempt like any other in the trace and on the bill | A place of its own | It gets the same fallback, breakers and limits, and a team sees where its money went |
+| Every answer in JSON is checked by us | Trusting the provider's own JSON mode | OpenAI ignored patterns, ranges and lengths every time without `strict`. One correction fixed 45 of 49 wrong answers from all three |
+| A wrong answer is corrected once | Trying until it fits | Each try costs the caller money and time, and one is enough for most answers |
+| The model sees its answer and what is wrong with it | Asking the same question again | Without `strict`, OpenAI was wrong 32 of 32 times, so asking again wouldn't help. With the reason, it was right every time |
+| JSON that is wrong twice is a 422 | A 502, or the wrong answer | OpenAI's libraries try again after a 5xx, and the caller would pay again. Broken JSON would only fail later, inside the caller's code |
+| JSON is never streamed piece by piece | Sending it while it is written | What was sent can't be taken back |
+| Money for a correction isn't set aside in advance | Setting aside twice as much for every request with JSON | Most answers need none, and nearly every answer costs far less than what is set aside for it |
+| Ajv checks the schemas, within half a second | Checking them without a time limit | A schema comes from a caller. One bad pattern could keep the gateway busy for hours, and nobody else would get an answer |

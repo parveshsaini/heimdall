@@ -146,6 +146,65 @@ const chunk = (delta: object, finish_reason: string | null = null) =>
 
 const counts = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
 
+/** A provider's whole answer, for scripts. */
+const says =
+  (content: string, finish_reason = "stop", more: object = {}) =>
+  (response: ServerResponse) => {
+    response.write(chunk({ role: "assistant", content, ...more }, finish_reason));
+    response.end(`data: ${JSON.stringify({ choices: [], usage: counts })}\n\n`);
+  };
+const fails = (response: ServerResponse) => void response.writeHead(429).end();
+
+type Sent = { messages: { role: string; content: string }[] } & Record<string, unknown>;
+
+/** Providers in line, that answer their requests one after another as told. */
+async function setUpLine(
+  scripts: Record<string, ((response: ServerResponse) => unknown)[]>,
+  apiKey = key,
+) {
+  const calls: string[] = [];
+  const sent: Sent[] = [];
+  const holds: Parameters<Limits["admit"]>[2][] = [];
+  const settled: Cost[][] = [];
+  const lined = Object.entries(scripts).map(async ([name, answers]) => {
+    const address = await scriptedProvider(async (response, request) => {
+      calls.push(name);
+      sent.push((await json(request)) as Sent);
+      const answer = answers[calls.filter((call) => call === name).length - 1];
+      if (!answer) throw new Error(`Nobody expected this request to ${name}`);
+      await answer(response);
+    });
+    return { ...fake(address, `${name}-1`), name };
+  });
+  const app = createGateway({
+    ...{ db: database.db, traces: queue, breakers, usdToInr: 93 },
+    providers: await Promise.all(lined),
+    limits: {
+      async admit(_id, _team, hold) {
+        holds.push(hold);
+        return async (costs) => void settled.push(costs);
+      },
+    },
+  });
+  cleanUps.push(() => app.close());
+  const gateway = await app.listen({ port: 0, host: "127.0.0.1" });
+  const send = (extra: Extra = {}, text = "Who should win?") =>
+    chat(gateway, text, { ...extra, headers: { authorization: `Bearer ${apiKey}` } });
+  /** Sends a request to its end, and returns everything there is to know about it. */
+  const run = async (extra: Extra = {}) => {
+    const response = await send(extra);
+    const body = await response.text();
+    const id = response.headers.get("x-request-id");
+    const trace = await vi.waitFor(() => {
+      const found = traces.find((trace) => trace.id === id);
+      if (!found) throw new Error("No trace yet");
+      return found;
+    });
+    return { response, body, trace };
+  };
+  return { calls, sent, holds, settled, send, run };
+}
+
 describe("the reply", () => {
   test.each(["auto", "banana", "some-vendor/Model-9:latest"])(
     "names the model that answered, not %j",
@@ -304,7 +363,8 @@ describe("personal data", () => {
     const received: string[] = [];
     const provider = await scriptedProvider(async (response, request) => {
       received.push(await text(request));
-      response.write(chunk({ role: "assistant", content: "Noted" }));
+      // Also fits the JSON schema below.
+      response.write(chunk({ role: "assistant", content: '"[PHONE]"' }));
       response.end(`${chunk({}, "stop")}data: [DONE]\n\n`);
     });
     return { gateway: await startGateway(provider), received };
@@ -413,61 +473,8 @@ describe("blocked topics", () => {
     strict = await createTeam(database.db, { blockedTopics: ["politics", "medical advice"] });
   });
 
-  const reply =
-    (content: string, usage = counts) =>
-    (response: ServerResponse) => {
-      response.write(chunk({ role: "assistant", content }, "stop"));
-      response.end(`data: ${JSON.stringify({ choices: [], usage })}\n\n`);
-    };
-  const verdict = (topic: string) => reply(JSON.stringify({ topic }));
-  const fails = (response: ServerResponse) => void response.writeHead(429).end();
-
-  type Sent = { messages: { content: string }[]; response_format?: object };
-
-  /** Providers in line, that answer their requests one after another as told. */
-  async function setUp(scripts: Record<string, ((response: ServerResponse) => unknown)[]>) {
-    const calls: string[] = [];
-    const sent: Sent[] = [];
-    const holds: Parameters<Limits["admit"]>[2][] = [];
-    const settled: Cost[][] = [];
-    const lined = Object.entries(scripts).map(async ([name, answers]) => {
-      const address = await scriptedProvider(async (response, request) => {
-        calls.push(name);
-        sent.push((await json(request)) as Sent);
-        const answer = answers[calls.filter((call) => call === name).length - 1];
-        if (!answer) throw new Error(`Nobody expected this request to ${name}`);
-        await answer(response);
-      });
-      return { ...fake(address, `${name}-1`), name };
-    });
-    const app = createGateway({
-      ...{ db: database.db, traces: queue, breakers, usdToInr: 93 },
-      providers: await Promise.all(lined),
-      limits: {
-        async admit(_id, _team, hold) {
-          holds.push(hold);
-          return async (costs) => void settled.push(costs);
-        },
-      },
-    });
-    cleanUps.push(() => app.close());
-    const gateway = await app.listen({ port: 0, host: "127.0.0.1" });
-    const send = (extra: Extra = {}, text = question) =>
-      chat(gateway, text, { ...extra, headers: { authorization: `Bearer ${strict}` } });
-    /** Sends a request to its end, and returns everything there is to know about it. */
-    const run = async (extra: Extra = {}, text = question) => {
-      const response = await send(extra, text);
-      const body = await response.text();
-      const id = response.headers.get("x-request-id");
-      const trace = await vi.waitFor(() => {
-        const found = traces.find((trace) => trace.id === id);
-        if (!found) throw new Error("No trace yet");
-        return found;
-      });
-      return { response, body, trace };
-    };
-    return { calls, sent, holds, settled, send, run };
-  }
+  const verdict = (topic: string) => says(JSON.stringify({ topic }));
+  const setUp = (scripts: Parameters<typeof setUpLine>[0]) => setUpLine(scripts, strict);
 
   test.each(bothWays)("end the request with a plain error, $way", async (fields) => {
     const { calls, settled, run } = await setUp({ a: [verdict("medical advice")] });
@@ -494,7 +501,7 @@ describe("blocked topics", () => {
   });
 
   test.each(bothWays)("let other requests through, $way", async (fields) => {
-    const { calls, settled, run } = await setUp({ a: [verdict("none of them"), reply("Hello")] });
+    const { calls, settled, run } = await setUp({ a: [verdict("none of them"), says("Hello")] });
     const { response, body, trace } = await run({ fields });
 
     expect(response.status).toBe(200);
@@ -529,7 +536,7 @@ describe("blocked topics", () => {
   });
 
   test("are judged from the whole conversation, without personal data", async () => {
-    const { sent, run } = await setUp({ a: [verdict("none of them"), reply("Hello")] });
+    const { sent, run } = await setUp({ a: [verdict("none of them"), says("Hello")] });
     const messages = [
       { role: "system", content: "Be brief" },
       { role: "user", content: "Call 98765 43210" },
@@ -551,12 +558,9 @@ describe("blocked topics", () => {
 
   test.each([
     ["fails", fails],
-    ["gives no verdict", reply("I'd rather not say")],
-    ["says nothing", reply("")],
-    [
-      "is cut off",
-      (response: ServerResponse) => void response.end(chunk({ content: "{" }, "length")),
-    ],
+    ["gives no verdict", says("I'd rather not say")],
+    ["says nothing", says("")],
+    ["is cut off", says("{", "length")],
   ])("are judged by the next provider if one %s", async (_name, answer) => {
     const { calls, run } = await setUp({ a: [answer], b: [verdict("politics")] });
     const { response, trace } = await run();
@@ -571,7 +575,7 @@ describe("blocked topics", () => {
   });
 
   test("that nobody can judge stop the request", async () => {
-    const { calls, run } = await setUp({ a: [fails], b: [reply("No idea")] });
+    const { calls, run } = await setUp({ a: [fails], b: [says("No idea")] });
     const { response, body } = await run();
 
     expect(response.status).toBe(503);
@@ -580,7 +584,7 @@ describe("blocked topics", () => {
   });
 
   test("are judged by the cheapest, whoever the caller wants an answer from", async () => {
-    const { calls, run } = await setUp({ a: [verdict("none of them")], b: [reply("Hello")] });
+    const { calls, run } = await setUp({ a: [verdict("none of them")], b: [says("Hello")] });
     const { trace } = await run({ fields: { model: "b-1" } });
 
     expect(calls).toEqual(["a", "b"]);
@@ -609,7 +613,7 @@ describe("blocked topics", () => {
           await sleep(300);
           response.end(chunk({ content: '"none of them"}' }, "stop"));
         },
-        reply("Hello"),
+        says("Hello"),
       ],
     });
     const left = new AbortController();
@@ -624,6 +628,213 @@ describe("blocked topics", () => {
     // We pay for the check, although its token counts never came.
     expect(settled).toEqual([[expect.objectContaining({ attempt: 1, estimated: true })]]);
     expect(settled[0]?.[0]?.inputTokens).toBeGreaterThan(400);
+  });
+});
+
+describe("an answer in JSON", () => {
+  const schema = {
+    type: "object",
+    properties: { decision: { enum: ["approve", "deny"] }, amount: { type: "integer" } },
+    required: ["decision", "amount"],
+    additionalProperties: false,
+  };
+  const response_format = { type: "json_schema", json_schema: { name: "refund", schema } };
+  const good = '{"decision": "approve", "amount": 5}';
+  const bad = '{"decision": "perhaps", "amount": "zebra"}';
+
+  /** The text that the caller gets, after checking that a stream is as complete as any other. */
+  function textOf(body: string, stream: boolean) {
+    if (!stream) return JSON.parse(body).choices[0].message.content;
+    const all = body.split("\n\n").filter(Boolean);
+    expect(all.pop()).toBe("data: [DONE]");
+    const pieces = all.map((event) => JSON.parse(event.replace("data: ", "")));
+    const choices = pieces.flatMap(({ choices }) => choices);
+    expect(choices[0].delta.role).toBe("assistant");
+    expect(choices.map((choice) => choice.finish_reason).filter(Boolean)).toEqual(["stop"]);
+    expect(pieces.at(-1)).toMatchObject({ choices: [], usage: counts });
+    return choices.map(({ delta }) => delta.content ?? "").join("");
+  }
+
+  describe.each(bothWays)("$way", ({ stream }) => {
+    const fields = { response_format, stream, stream_options: { include_usage: true } };
+
+    test.each([
+      ["as it is", good, good],
+      ["without the code fence round it", `\`\`\`json\n${good}\n\`\`\`\n`, good],
+    ])("reaches the caller %s when it fits", async (_name, answer, expected) => {
+      const { calls, run } = await setUpLine({ a: [says(answer)] });
+      const { response, body, trace } = await run({ fields });
+
+      expect(response.status).toBe(200);
+      expect(textOf(body, stream)).toBe(expected);
+      expect(calls).toEqual(["a"]);
+      expect(trace).toMatchObject({ status: 200, attempts: [{ provider: "a" }] });
+      expect(trace.attempts?.[0]?.error).toBeUndefined();
+    });
+
+    test.each([
+      ["doesn't fit", bad],
+      ["isn't JSON", "I approve it, with 5 rupees"],
+      ["is empty but for spaces", " \n"],
+    ])("is asked for once more when it %s", async (_name, answer) => {
+      const { calls, sent, settled, run } = await setUpLine({ a: [says(answer), says(good)] });
+      const { response, body, trace } = await run({ fields });
+
+      expect(response.status).toBe(200);
+      expect(textOf(body, stream)).toBe(good);
+      expect(calls).toEqual(["a", "a"]);
+      // The same request again, with what went wrong.
+      expect(sent[1]?.messages[0]).toEqual(sent[0]?.messages[0]);
+      expect(sent[1]?.messages.at(-1)?.role).toBe("user");
+      expect(sent[1]?.response_format).toEqual(sent[0]?.response_format);
+      // Some providers refuse an empty message.
+      const repeated = sent[1]?.messages.slice(1, -1);
+      expect(repeated).toEqual(answer.trim() ? [{ role: "assistant", content: answer }] : []);
+      expect(settled).toEqual([
+        [
+          expect.objectContaining({ attempt: 1, costMicroInr: 372 }),
+          expect.objectContaining({ attempt: 2, costMicroInr: 372 }),
+        ],
+      ]);
+      expect(trace).toMatchObject({
+        ...{ status: 200, provider: "a", costMicroInr: 744 },
+        attempts: [
+          { error: "its answer doesn't fit the JSON schema" },
+          { provider: "a", purpose: "repair" },
+        ],
+      });
+      expect(trace.attempts?.[0]?.purpose).toBeUndefined();
+      expect(trace.attempts?.[1]?.error).toBeUndefined();
+    });
+
+    test("is given up when the second one is wrong as well", async () => {
+      const { calls, settled, run } = await setUpLine({ a: [says("zebra"), says(bad)] });
+      const { response, body, trace } = await run({ fields });
+
+      // Not a 5xx. The official libraries would try again, and pay again.
+      expect(response.status).toBe(422);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      const { error } = JSON.parse(body);
+      expect(error).toMatchObject({
+        type: "invalid_request_error",
+        code: "json_validation_failed",
+      });
+      expect(error.message).toContain("/decision must be equal to one of the allowed values");
+      expect(error.message).toContain("/amount must be integer");
+      expect(calls).toEqual(["a", "a"]);
+      expect(settled.flat().map(({ attempt }) => attempt)).toEqual([1, 2]);
+      expect(trace).toMatchObject({
+        ...{ status: 422, error: "json_validation_failed", costMicroInr: 744 },
+        attempts: [
+          { error: expect.stringContaining("JSON") },
+          { purpose: "repair", error: expect.stringContaining("JSON") },
+        ],
+      });
+      expect(JSON.stringify(trace)).not.toMatch(/zebra|perhaps/);
+    });
+
+    test.each([
+      ["reached the token limit", "length", "max_completion_tokens"],
+      ["was cut off by the provider's filter", "content_filter", "cut it off"],
+    ])("isn't asked for again when it %s", async (_name, finish_reason, message) => {
+      const { calls, settled, run } = await setUpLine({
+        a: [says('{"decision": "app', finish_reason)],
+      });
+      const { response, body } = await run({ fields });
+
+      expect(response.status).toBe(422);
+      expect(JSON.parse(body).error).toMatchObject({
+        code: "json_validation_failed",
+        message: expect.stringContaining(message),
+      });
+      expect(calls).toEqual(["a"]);
+      expect(settled).toHaveLength(1);
+    });
+
+    test("with a schema that nobody can follow is refused at once, and costs nothing", async () => {
+      const { calls, holds, run } = await setUpLine({ a: [] });
+      const wrong = { name: "x", schema: { type: "banana" } };
+      const format = { type: "json_schema", json_schema: wrong };
+      const { response, body } = await run({ fields: { stream, response_format: format } });
+
+      expect(response.status).toBe(400);
+      expect(JSON.parse(body).error.param).toBe("response_format.json_schema.schema");
+      expect(calls).toEqual([]);
+      expect(holds).toEqual([]);
+    });
+  });
+
+  test("isn't checked when it is a tool call or a refusal", async () => {
+    const call = { index: 0, id: "1", type: "function", function: { name: "f", arguments: "{}" } };
+    const tools = [{ type: "function", function: { name: "f" } }];
+    const { calls, run } = await setUpLine({
+      a: [
+        says("", "tool_calls", { tool_calls: [call] }),
+        says("", "stop", { refusal: "I can't help with that" }),
+      ],
+    });
+    const { index, ...whole } = call;
+
+    const first = JSON.parse((await run({ fields: { response_format, tools } })).body);
+    expect(first.choices[0]).toMatchObject({
+      message: { content: null, tool_calls: [whole] },
+      finish_reason: "tool_calls",
+    });
+    const second = JSON.parse((await run({ fields: { response_format } })).body);
+    expect(second.choices[0].message.refusal).toBe("I can't help with that");
+    expect(calls).toEqual(["a", "a"]);
+  });
+
+  test("keeps every tool call when it is streamed", async () => {
+    const calls = ["f", "g"].map((name, index) => {
+      return { index, id: name, type: "function", function: { name, arguments: '{"x":1}' } };
+    });
+    const tools = ["f", "g"].map((name) => ({ type: "function", function: { name } }));
+    const { run } = await setUpLine({ a: [says("", "tool_calls", { tool_calls: calls })] });
+    const { body } = await run({ fields: { response_format, tools, stream: true } });
+    const pieces = body.split("\n\n").filter((event) => event.startsWith("data: {"));
+    const choices = pieces.flatMap((event) => JSON.parse(event.slice(6)).choices);
+
+    expect(choices.flatMap(({ delta }) => delta.tool_calls ?? [])).toEqual(calls);
+    expect(choices.at(-1).finish_reason).toBe("tool_calls");
+  });
+
+  test("is corrected without calling any tool", async () => {
+    const tools = [{ type: "function", function: { name: "f" } }];
+    const { sent, run } = await setUpLine({ a: [says(bad), says(good)] });
+    await run({ fields: { response_format, tools, tool_choice: "auto" } });
+
+    // Claude refuses a conversation with tool calls in it if the tools are missing.
+    expect(sent[1]).toMatchObject({ tools: sent[0]?.tools, tool_choice: "none" });
+  });
+
+  test("is corrected by the next provider if the first one fails", async () => {
+    const { calls, run } = await setUpLine({ a: [says(bad), fails], b: [says(good)] });
+    const { response, trace } = await run({ fields: { response_format } });
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual(["a", "a", "b"]);
+    expect(trace).toMatchObject({
+      provider: "b",
+      attempts: [{}, { provider: "a", purpose: "repair" }, { provider: "b", purpose: "repair" }],
+    });
+  });
+
+  test("without a schema must still be an object", async () => {
+    const { calls, run } = await setUpLine({ a: [says("[1, 2]"), says('{"list": [1, 2]}')] });
+    const { body } = await run({ fields: { response_format: { type: "json_object" } } });
+
+    expect(JSON.parse(body).choices[0].message.content).toBe('{"list": [1, 2]}');
+    expect(calls).toHaveLength(2);
+  });
+
+  test("isn't expected from anyone who didn't ask for it", async () => {
+    const { calls, run } = await setUpLine({ a: [says("Hello")] });
+
+    expect((await run({ fields: { response_format: { type: "text" } } })).response.status).toBe(
+      200,
+    );
+    expect(calls).toHaveLength(1);
   });
 });
 

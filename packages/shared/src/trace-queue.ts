@@ -8,8 +8,8 @@ export const attempt = z.object({
   model: z.string(),
   /** Why this one: a policy, `named`, `retry`, `fallback`, `half-open` or `last resort`. */
   reason: z.string(),
-  /** Missing if the call was for the answer itself. */
-  purpose: z.enum(["topic check"]).optional(),
+  /** Missing if the call was for the answer itself. A repair corrects an answer in JSON. */
+  purpose: z.enum(["topic check", "repair"]).optional(),
   /** Missing if it answered. */
   error: z.string().optional(),
   /** Until it failed, or began to answer. */

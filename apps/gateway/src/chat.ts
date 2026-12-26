@@ -3,7 +3,7 @@ import { type Database, findTeam, type Team } from "@tomato/db";
 import { redactAll } from "@tomato/guardrails/redact";
 import { readBearer } from "@tomato/shared/bearer";
 import { readAnyBodyAsJson } from "@tomato/shared/json-body";
-import type { TraceQueue } from "@tomato/shared/trace-queue";
+import type { Attempt, TraceQueue } from "@tomato/shared/trace-queue";
 import type { FastifyPluginCallback, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type Bill, openBill } from "./bill.ts";
@@ -12,8 +12,9 @@ import { type ChatRequest, chatRequest } from "./chat-request.ts";
 import { mostItCanUse } from "./cost.ts";
 import { ApiError, toApiError } from "./errors.ts";
 import { askInLine, type TimeLimits } from "./fallback.ts";
+import { askForJson, readJsonCheck } from "./json.ts";
 import type { Limits } from "./limits.ts";
-import { type Chunk, join, saysSomething } from "./provider.ts";
+import { type Chunk, join, saysSomething, split } from "./provider.ts";
 import type { RankedProvider } from "./providers.ts";
 import { type Choice, chooseProviders, createSpeeds, readChaos } from "./routing.ts";
 import { askAboutTopics, readTopic } from "./topics.ts";
@@ -58,6 +59,7 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
       const body = redact(parse(request.body));
       traceModelName(trace, body.model);
       trace.stream = body.stream ?? false;
+      const jsonCheck = readJsonCheck(body);
       const { route, line } = chooseProviders(body.model, team.routes, providers, speeds);
       trace.route = route;
       const chaos = readChaos(request.headers["x-tomato-chaos"]);
@@ -65,13 +67,13 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
 
       const main = { request: body, line };
       const topics = team.blockedTopics;
-      const check = topics.length > 0 && {
+      const topicCheck = topics.length > 0 && {
         request: askAboutTopics(body, topics),
         // Always the cheapest first. What the team prefers is for its answers.
         line: chooseProviders("", new Map(), providers, speeds).line,
       };
 
-      const hold = holdFor(check ? [check, main] : [main], chaos, usdToInr);
+      const hold = holdFor(topicCheck ? [topicCheck, main] : [main], chaos, usdToInr);
       const settle = await limits.admit(request.id, team, hold);
       const bill = openBill({ usdToInr, trace, settle });
       // However the request ends. First in line, because the trace is sent off at the same moment.
@@ -80,53 +82,61 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
       const ask = <T>(
         call: Call,
         finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>,
-        special: { purpose?: "topic check"; trace?: Notes } = {},
+        special: { purpose?: Attempt["purpose"]; trace?: Notes } = {},
       ) =>
         askInLine(call.line, call.request, finish, {
           ...{ chaos, speeds, breakers, teamId: team.id, caller, timeLimits, trace },
           ...{ measure: bill.measure, log: request.log, ...special },
-        }).catch(async (error) => {
-          await bill.close();
-          throw error;
         });
+      const askInJson = (check: NonNullable<typeof jsonCheck>) =>
+        askForJson(body, check, trace, (request, purpose) =>
+          ask({ request, line }, join, { purpose }),
+        );
 
-      if (check) {
-        trace.attempts = [];
-        const { answer: topic } = await ask(check, (chunks) => readTopic(chunks, topics), {
-          purpose: "topic check",
-          // Of the trace, it gets only the attempts. Who judges a request isn't who answers it.
-          trace: { attempts: trace.attempts },
-        });
-        if (topic !== undefined) {
-          await bill.close();
-          throw new ApiError(400, `Your team has blocked the topic "${topic}"`, {
-            code: "content_policy_violation",
+      try {
+        if (topicCheck) {
+          trace.attempts = [];
+          const { answer: topic } = await ask(topicCheck, (chunks) => readTopic(chunks, topics), {
+            purpose: "topic check",
+            // Of the trace, it gets only the attempts. Who judges a request isn't who answers it.
+            trace: { attempts: trace.attempts },
           });
+          if (topic !== undefined) {
+            throw new ApiError(400, `Your team has blocked the topic "${topic}"`, {
+              code: "content_policy_violation",
+            });
+          }
         }
-      }
 
-      const heading = {
-        id: `chatcmpl-${request.id}`,
-        created: Math.floor(Date.now() / 1000),
-      };
+        const heading = {
+          id: `chatcmpl-${request.id}`,
+          created: Math.floor(Date.now() / 1000),
+        };
+        // The model is the one that answered, not the one that was asked for.
+        if (!body.stream) {
+          const { model, answer } = await (jsonCheck ? askInJson(jsonCheck) : ask(main, join));
+          const { choices, usage } = answer;
+          if (usage) traceUsage(trace, usage);
+          await bill.close();
+          return { ...heading, object: "chat.completion", model, choices, usage };
+        }
 
-      // The model is the one that answered, not the one that was asked for.
-      if (!body.stream) {
-        const { model, answer } = await ask(main, join);
-        const { choices, usage } = answer;
-        if (usage) traceUsage(trace, usage);
+        // The answer has begun, but nothing is sent yet. So a failure could still have its own
+        // status. JSON is even complete, because half of it can't be checked.
+        const { model, answer } = jsonCheck
+          ? await askInJson(jsonCheck).then((whole) => ({ ...whole, answer: split(whole.answer) }))
+          : await ask(main, (chunks) => chunks);
+        const withUsage = body.stream_options?.include_usage === true;
+        const events = toEvents({ ...heading, model }, answer, withUsage, bill, request, reply);
+        return reply
+          .type("text/event-stream")
+          .header("cache-control", "no-cache")
+          .send(Readable.from(events));
+      } catch (error) {
+        // Before the caller hears of it, so that their next request finds the right budget.
         await bill.close();
-        return { ...heading, object: "chat.completion", model, choices, usage };
+        throw error;
       }
-
-      // The answer has begun, but nothing is sent yet. So a failure could still have its own status.
-      const { model, answer } = await ask(main, (chunks) => chunks);
-      const withUsage = body.stream_options?.include_usage === true;
-      const events = toEvents({ ...heading, model }, answer, withUsage, bill, request, reply);
-      return reply
-        .type("text/event-stream")
-        .header("cache-control", "no-cache")
-        .send(Readable.from(events));
     },
   );
   done();
