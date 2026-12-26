@@ -84,7 +84,7 @@ type Limits = {
 export async function join(chunks: AsyncIterable<Chunk>) {
   let content = "";
   let refusal = "";
-  let finish_reason: string | null = null;
+  let finish_reason: Chunk["choices"][number]["finish_reason"] = null;
   let counts: Chunk["usage"];
   const calls: { id: string; type: "function"; function: { name: string; arguments: string } }[] =
     [];
@@ -106,12 +106,25 @@ export async function join(chunks: AsyncIterable<Chunk>) {
     }
   }
   const message = {
-    role: "assistant",
+    role: "assistant" as const,
     content: content || (refusal || calls.length > 0 ? null : ""),
     refusal: refusal || null,
     ...(calls.length > 0 && { tool_calls: calls }),
   };
-  return { choices: [{ index: 0, message, finish_reason }], usage: counts };
+  const choice = { index: 0, message, finish_reason };
+  const choices: [typeof choice] = [choice];
+  return { choices, usage: counts };
+}
+
+export type Answer = Awaited<ReturnType<typeof join>>;
+
+/** Turns a whole answer back into pieces, for a caller who wants a stream. */
+export async function* split({ choices, usage }: Answer): AsyncGenerator<Chunk> {
+  const [{ index, message, finish_reason }] = choices;
+  const tool_calls = message.tool_calls?.map((call, index) => ({ index, ...call }));
+  yield { choices: [{ index, delta: { ...message, tool_calls }, finish_reason: null }] };
+  yield { choices: [{ index, delta: {}, finish_reason }] };
+  if (usage) yield { choices: [], usage };
 }
 
 /**
