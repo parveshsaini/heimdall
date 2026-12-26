@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. Teams have limits on requests per minute and monthly budgets, and every request leaves a trace with its cost. Phone numbers, email addresses, Aadhaar numbers and PANs are removed before a message reaches any provider, and requests about a topic that a team has blocked are refused. Checking an answer against a JSON schema and caching come next.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. Teams have limits on requests per minute and monthly budgets, and every request leaves a trace with its cost. Phone numbers, email addresses, Aadhaar numbers and PANs are removed before a message reaches any provider, and requests about a topic that a team has blocked are refused. An answer in JSON is checked against the caller's schema. Caching comes next.
 
 ## Try it
 
@@ -136,6 +136,25 @@ A request about one of them gets a 400 with the code `content_policy_violation`,
 
 It checks what is asked, not what is answered.
 
+## Answers in JSON
+
+Set `response_format` to `json_schema` or `json_object`, as with OpenAI. We check every such answer ourselves, because providers don't promise all of it: OpenAI, for one, keeps to a pattern, a range or a longest length only if you also send `strict: true`.
+
+| The answer | What we do |
+|---|---|
+| Fits | Send it on. If the model put it in a code block, without that |
+| Doesn't fit | Send it back once, with what is wrong with it, and check the new one |
+| Is wrong twice | A 422 with the code `json_validation_failed`, and the reason in its message |
+| Was cut off by the token limit | The same 422 at once, because the next one would end there too |
+
+A tool call isn't checked, since the JSON comes later. A schema that is broken, or takes more than half a second to check, gets a 400 and costs nothing.
+
+**With `stream: true`,** the whole answer arrives at once, after the check. Half an answer can't be checked, and one that was already sent can't be taken back.
+
+**Both answers are paid for.** The trace shows them in `attempts`, the second with the purpose `repair`. The reply's `usage` counts only the answer you got.
+
+By the JSON Schema standard, `format` is only a hint, so an answer passes with `[EMAIL]` where the schema wants an email address. Claude refuses some schemas, such as one with `minimum`. Then another provider answers.
+
 ## Run the checks
 
 ```sh
@@ -167,7 +186,7 @@ These call a gateway from outside, as a client would, and print a score for each
 pnpm contract https://your-gateway.example.com
 ```
 
-Add area names to run only those, such as `pnpm contract <url> routing limits`. The areas are the `*.contract.ts` files in [tests/contract](tests/contract). A full run sends about 370 short chat requests and takes a little over a minute, because one test waits for a rate limit to clear.
+Add area names to run only those, such as `pnpm contract <url> routing limits`. The areas are the `*.contract.ts` files in [tests/contract](tests/contract). A full run sends about 400 short chat requests and takes a little over a minute, because one test waits for a rate limit to clear.
 
 | Instead of a URL | Tests |
 |---|---|
