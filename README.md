@@ -2,7 +2,7 @@
 
 The LLM gateway for Tomato's 40 product teams. It is OpenAI-compatible, and comes with a refund agent that runs on it.
 
-**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. Teams have limits on requests per minute and monthly budgets, and every request leaves a trace with its cost. Guardrails and caching come next, so a team's blocked topics are saved but **not enforced yet**.
+**Status:** under construction, and live at https://tomato.parveshsaini.com. The gateway answers chat requests, plain and streamed, with tools, for any team that has a key. It uses OpenAI, Gemini and Claude, and when one fails, another answers. One that keeps failing is left out until it works again. Teams have limits on requests per minute and monthly budgets, and every request leaves a trace with its cost. Phone numbers, email addresses, Aadhaar numbers and PANs are removed before a message reaches any provider. The other guardrails and caching come next, so a team's blocked topics are saved but **not enforced yet**.
 
 ## Try it
 
@@ -100,6 +100,23 @@ curl localhost:3000/api/usage -H "Authorization: Bearer <api_key>"
 The cost follows from the provider's own token counts and a fixed rate of ₹93 for a dollar, `USD_TO_INR`. If an answer breaks off or its caller leaves, the provider never sends the counts, so we estimate them from the text. The trace says so with `cost_estimated`. A provider that fails before it begins to answer costs nothing.
 
 **If Redis is away,** requests are let in without a check, except where a limit is `0`. Their cost still reaches the ledger in Postgres, and counts once Redis is back.
+
+## Personal data
+
+Before anything else sees a request, we replace personal data in it with a label:
+
+| What | Label | Such as |
+|---|---|---|
+| Indian mobile numbers | `[PHONE]` | `98765 43210`, `+91-9876543210`, `09876543210` |
+| Email addresses | `[EMAIL]` | `asha.rao+food@mail.example.co.in` |
+| Aadhaar numbers | `[AADHAAR]` | `2345 6789 0123`, `2345-6789-0123` |
+| PANs | `[PAN]` | `ABCPE1234F`, `abcpe1234f` |
+
+This covers every text in the request: instructions, earlier messages, the arguments and results of tools, their descriptions, and the model's name. In a tool's arguments, a number such as `9876543210` becomes the text `"[PHONE]"`, so the JSON stays valid. Our logs go through the same filter. If it ever fails, the request ends with a 500 and no provider sees it.
+
+The answer says `[PHONE]` too. We never put the real number back.
+
+**It goes by shape,** so it can also catch a number that only looks personal, such as an order number of ten digits that begins with 6 to 9, or of twelve digits. Put a letter among the digits or keep IDs short, as in `TOM-1042`. Prices, dates, timestamps, PIN codes and UUIDs stay as they are. It doesn't find names, postal addresses, most landlines, or numbers written as words or in Hindi digits.
 
 ## Run the checks
 

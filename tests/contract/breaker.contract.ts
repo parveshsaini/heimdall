@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { chaos, chat, createTeam, findTrace, user } from "./client.ts";
-import { answerQuestion, findUsualProvider, providers } from "./scenarios.ts";
+import { answerQuestion, findUsualProvider, firstChoice, providers } from "./scenarios.ts";
 
 test("a provider that keeps failing is left out, then tested, and then used again", async () => {
   const { name } = await findUsualProvider(await createTeam());
@@ -21,7 +21,7 @@ test("a provider that keeps failing is left out, then tested, and then used agai
   expect(await attempt()).toMatchObject({ error: "its circuit breaker is open" });
   await sleep(8000);
   expect(await attempt()).toMatchObject({ reason: "half-open", error: null });
-  expect(await attempt()).toMatchObject({ reason: "cheapest", error: null });
+  expect(await attempt()).toMatchObject({ reason: firstChoice.reason, error: null });
 });
 
 test("ten failures of each provider in a row never fail a request", async () => {

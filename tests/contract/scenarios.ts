@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { ask, chaos, codeWord, listProviders, user } from "./client.ts";
+import { ask, chaos, codeWord, defaults, listProviders, user } from "./client.ts";
 
 type Headers = Record<string, string>;
 
@@ -77,6 +77,12 @@ export async function runAgent(
   const final = await ask(key, { messages: history, tools: [weatherTool], stream }, secondTurn);
   expect(final.text.toLowerCase()).toContain(word);
 }
+
+/** How a trace explains who was asked first. With `--model`, the tests name a model themselves. */
+export const firstChoice =
+  defaults.model === "auto"
+    ? { route: "default", reason: "cheapest" }
+    : { route: null, reason: "named" };
 
 /** Finds the provider that normally answers, by failing each one until another model takes over. */
 export async function findUsualProvider(key: string) {

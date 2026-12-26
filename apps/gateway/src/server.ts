@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { cleanLog } from "@tomato/guardrails/clean-log";
 import fastify from "fastify";
 import { type ChatOptions, chat } from "./chat.ts";
 import { ApiError, toApiError } from "./errors.ts";
@@ -6,7 +7,7 @@ import { reasonFor } from "./trace.ts";
 
 export function createGateway({ logger = false, ...options }: ChatOptions & { logger?: boolean }) {
   const app = fastify({
-    logger,
+    logger: logger && cleanLog,
     genReqId: () => randomUUID(),
     // During a restart, still answer requests on connections that are already open.
     return503OnClosing: false,

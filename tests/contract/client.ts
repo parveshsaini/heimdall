@@ -103,10 +103,13 @@ export const user = (content: unknown) => ({ role: "user", content });
 export const system = (content: string) => ({ role: "system", content });
 export const chaos = (provider: string) => ({ "x-tomato-chaos": `fail-provider=${provider}` });
 
-/** A made-up word that a model can repeat, and that can't be in a reply by accident. */
+/**
+ * A made-up word that a model can repeat, and that can't be in a reply by accident. With more letters
+ * it could turn out rude, and Claude refuses to repeat such a word.
+ */
 export function codeWord() {
   const pick = (letters: string) => letters[Math.floor(Math.random() * letters.length)];
-  return Array.from({ length: 5 }, () => `${pick("bdfgklmnprstvz")}${pick("aeiou")}`).join("");
+  return Array.from({ length: 5 }, () => `${pick("dmnrv")}${pick("aei")}`).join("");
 }
 
 export async function expectOk(response: Response) {

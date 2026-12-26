@@ -1,4 +1,5 @@
 import type { Database } from "@tomato/db";
+import { cleanLog } from "@tomato/guardrails/clean-log";
 import fastify, { type FastifyError } from "fastify";
 import { evalHooks } from "./eval-hooks.ts";
 import { routes } from "./routes.ts";
@@ -13,7 +14,7 @@ type Options = {
 };
 
 export function createControlPlane({ db, evalHooksEnabled, logger = false }: Options) {
-  const app = fastify({ logger });
+  const app = fastify({ logger: logger && cleanLog });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error.statusCode && error.statusCode < 500) return reply.send(error);

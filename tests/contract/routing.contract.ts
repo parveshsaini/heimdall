@@ -17,6 +17,7 @@ import {
   bothWays,
   callTool,
   findUsualProvider,
+  firstChoice,
   providers,
   runAgent,
 } from "./scenarios.ts";
@@ -124,12 +125,12 @@ test.each(bothWays)("the trace shows every attempt and its reason, $way", async 
   await response.text();
   const trace = await findTrace(key, response.headers.get("x-request-id") ?? "");
 
-  expect(trace.route).toBe("default");
+  expect(trace.route).toBe(firstChoice.route);
   expect(trace.attempts.length).toBeGreaterThanOrEqual(2);
   expect(trace.attempts[0]).toEqual({
     provider: name,
     model,
-    reason: "cheapest",
+    reason: firstChoice.reason,
     error: expect.stringMatching(/chaos/),
     duration_ms: expect.any(Number),
     cost_inr: 0,

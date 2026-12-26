@@ -1,16 +1,23 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo, connect as openSocket } from "node:net";
-import { json } from "node:stream/consumers";
+import { json, text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { connect, createTeam, type Database } from "@tomato/db";
 import { createTestDatabase } from "@tomato/db/testing";
+import { redactAll } from "@tomato/guardrails/redact";
 import { createMockProvider } from "@tomato/mock-provider";
 import type { Trace } from "@tomato/shared/trace-queue";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { ApiError } from "./errors.ts";
 import type { Cost, Limits } from "./limits.ts";
 import { createGateway } from "./server.ts";
+
+// The real one, except where a test makes it fail.
+vi.mock("@tomato/guardrails/redact", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@tomato/guardrails/redact")>();
+  return { ...real, redactAll: vi.fn(real.redactAll) };
+});
 
 const providerKey = "the-key-that-only-we-know";
 const bothWays = [
@@ -289,6 +296,113 @@ describe("what the provider receives", () => {
   });
 });
 
+describe("personal data", () => {
+  /** A gateway, and what its provider received. */
+  async function watchProvider() {
+    const received: string[] = [];
+    const provider = await scriptedProvider(async (response, request) => {
+      received.push(await text(request));
+      response.write(chunk({ role: "assistant", content: "Noted" }));
+      response.end(`${chunk({}, "stop")}data: [DONE]\n\n`);
+    });
+    return { gateway: await startGateway(provider), received };
+  }
+
+  const phone = "98765 43210";
+  const call = (args: string) => ({
+    ...{ id: "call_9876543210", type: "function" },
+    function: { name: "find_customer", arguments: args },
+  });
+
+  test.each<[string, object]>([
+    ["instructions", { messages: [{ role: "system", content: phone }] }],
+    [
+      "a part of a message",
+      { messages: [{ role: "user", content: [{ type: "text", text: phone }] }] },
+    ],
+    ["an earlier answer", { messages: [{ role: "assistant", content: phone }] }],
+    [
+      "a tool's arguments, name and ID",
+      { messages: [{ role: "assistant", tool_calls: [call(`{"phone":"${phone}"}`)] }] },
+    ],
+    [
+      "a tool's result and its ID",
+      {
+        messages: [
+          { role: "tool", tool_call_id: "call_9876543210", content: `{"phone":9876543210}` },
+        ],
+      },
+    ],
+    [
+      "a tool's description and schema",
+      {
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: "call_customer",
+              description: `Calls ${phone}`,
+              parameters: { type: "object", properties: { number: { enum: [phone, 9876543210] } } },
+            },
+          },
+        ],
+      },
+    ],
+    [
+      "a JSON schema",
+      {
+        response_format: {
+          type: "json_schema",
+          json_schema: { name: "answer", description: phone, schema: { const: phone } },
+        },
+      },
+    ],
+    ["a text to stop at", { stop: [phone, "asha@example.com"] }],
+    ["the user field", { user: phone, metadata: { customer: phone } }],
+    ["the model's name", { model: phone }],
+  ])("in %s never reaches the provider", async (_name, fields) => {
+    const { gateway, received } = await watchProvider();
+
+    expect((await chat(gateway, "hello", { fields })).status).toBe(200);
+    expect(received).toHaveLength(1);
+    expect(received[0]).not.toMatch(/98765|43210|asha/);
+  });
+
+  test("in a tool's arguments leaves them valid JSON", async () => {
+    const { gateway, received } = await watchProvider();
+    const messages = [
+      { role: "assistant", tool_calls: [call('{"phone":9876543210,"order":"TOM-1042"}')] },
+      { role: "tool", tool_call_id: "call_9876543210", content: "Not found" },
+    ];
+    await chat(gateway, "", { fields: { messages } });
+
+    const [asked, answered] = JSON.parse(received[0] ?? "").messages;
+    expect(JSON.parse(asked.tool_calls[0].function.arguments)).toEqual({
+      phone: "[PHONE]",
+      order: "TOM-1042",
+    });
+    // The result still belongs to its call.
+    expect(answered.tool_call_id).toBe(asked.tool_calls[0].id);
+  });
+
+  test("isn't seen in a very high token limit", async () => {
+    const { gateway, received } = await watchProvider();
+    await chat(gateway, "hello", { fields: { max_tokens: 9876543210 } });
+
+    expect(JSON.parse(received[0] ?? "").max_completion_tokens).toBe(9876543210);
+  });
+
+  test("that we fail to look for stops the request", async () => {
+    vi.mocked(redactAll).mockImplementationOnce(() => {
+      throw new Error("A bug in our code");
+    });
+    const { gateway, received } = await watchProvider();
+
+    expect((await chat(gateway, phone)).status).toBe(500);
+    expect(received).toEqual([]);
+  });
+});
+
 describe("who may call", () => {
   test.each(["bearer", "BEARER", "Bearer "])("accepts the scheme written as %j", async (scheme) => {
     const headers = { authorization: `${scheme} ${key}` };
@@ -418,6 +532,16 @@ describe.each(bothWays)("when the provider fails, $way", ({ stream }) => {
     await chat(gateway, "hello", { fields: { stream } });
 
     expect(written.mock.calls.join("\n")).toContain("ECONNREFUSED");
+  });
+
+  test("our log never holds personal data from an address", async () => {
+    const written = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const gateway = await startGateway(await closedAddress(), { logger: true });
+    await fetch(`${gateway}/v1/asha@example.com?phone=98765+43210`);
+
+    const log = written.mock.calls.join("\n");
+    expect(log).toContain("/v1/[EMAIL]");
+    expect(log).not.toMatch(/asha|98765|43210/);
   });
 
   test("our log says why, but never quotes a message", async () => {
@@ -1017,6 +1141,14 @@ describe("the trace", () => {
     const trace = await traceOf(() => chat(url, "hello", { fields: { model } }));
 
     expect(trace.requestedModel).toBe(`a?b${"?".repeat(97)}`);
+  });
+
+  test("holds no personal data, even if someone sends it as the model", async () => {
+    // Cut after a hundred characters, half of the number would be left.
+    const model = `${"x".repeat(93)} 98765 43210`;
+    const trace = await traceOf(() => chat(url, "hello", { fields: { model } }));
+
+    expect(trace.requestedModel).toBe(`${"x".repeat(93)} [PHONE`);
   });
 
   test("isn't made for the health check or an unknown address", async () => {

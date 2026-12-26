@@ -1,0 +1,8 @@
+{
+  "name": "@tomato/guardrails",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  }
+}

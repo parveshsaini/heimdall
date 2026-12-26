@@ -42,7 +42,7 @@
 | Traces go through a queue in Redis, and a worker of their own saves them | Writing them to Postgres during the request | No request ever waits for its trace to be saved |
 | Redis Streams as the queue | A plain Redis list, or Kafka | An event stays until it is saved, so a crash of the worker loses nothing. Kafka would be another system to run |
 | Without Redis, a thousand traces wait in memory, then new ones are dropped and counted | Failing requests, or keeping them all | An answer matters more than its record, and memory has an end |
-| A trace holds names and numbers, and never what was said | Storing messages as well | They can hold personal data, and we can't remove that yet. Error messages stay out too, because they can quote the caller |
+| A trace holds names and numbers, and never what was said | Storing messages as well | They can hold personal data that no filter finds, such as a name or an address. Error messages stay out too, because they can quote the caller |
 | A stream that breaks off is recorded as a 503, although its caller first saw a 200 | The status that was sent | The error rate would hide exactly the failures that callers notice most |
 | Teams look up traces with their own API key | A separate login | It needs nothing new, and one team can't see another's |
 | Redis has no password | One in the server's settings | Only our own containers can reach it, and it holds no secrets |
@@ -83,3 +83,9 @@
 | Our own 429s tell OpenAI's libraries not to try again | Saying nothing | They would wait and try twice more, and the caller would never hear of the limit |
 | All test teams share one daily budget | A budget for each | Anyone can create as many test teams as they like, so only a common one protects our money |
 | Costs wait in a Redis queue as well, but none is ever dropped | A queue with an end, as for traces | A lost trace is a gap in a chart. A lost cost is wrong for good |
+| Personal data is removed once, right after a request is read | Before each place that sends or stores text | Whatever we add later, such as a cache, can only ever see the clean version |
+| It is found by its shape alone | Checking the check digit of Aadhaar and the letters of a PAN | People often test with invented numbers, and those would slip through. A number removed by mistake does less harm than a leak |
+| Patterns | A model that finds personal data | They take 0.1 ms for a normal message, never send it anywhere, and give the same result every time |
+| Real values are never put back into the answer | Swapping them in before the caller gets it | We would have to keep them, and an answer with a real number looks like a leak |
+| If the filter fails, the request ends | Sending the message anyway | A failed request can be repeated. A leak can't be undone |
+| Every line of our logs goes through the filter too | Only taking care what we log | An address or an error can quote a caller in a place that nobody thought of |
