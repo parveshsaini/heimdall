@@ -35,6 +35,7 @@ export async function findTeam(db: Database, key: string) {
         requestsPerMinute: apiKeys.requestsPerMinute,
         budgetMicroInr: teams.budgetMicroInr,
         budgetTokens: teams.budgetTokens,
+        blockedTopics: teams.blockedTopics,
         isTest: teams.isTest,
       },
       route: routes,

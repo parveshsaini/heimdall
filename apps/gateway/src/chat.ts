@@ -16,7 +16,8 @@ import type { Limits } from "./limits.ts";
 import { type Chunk, join, saysSomething } from "./provider.ts";
 import type { RankedProvider } from "./providers.ts";
 import { type Choice, chooseProviders, createSpeeds, readChaos } from "./routing.ts";
-import { reasonFor, startTrace, traceModelName, traceUsage } from "./trace.ts";
+import { askAboutTopics, readTopic } from "./topics.ts";
+import { type Notes, reasonFor, startTrace, traceModelName, traceUsage } from "./trace.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -62,20 +63,48 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
       const chaos = readChaos(request.headers["x-tomato-chaos"]);
       const caller = untilCallerLeaves(reply);
 
-      const hold = holdFor(body, line, chaos, usdToInr);
+      const main = { request: body, line };
+      const topics = team.blockedTopics;
+      const check = topics.length > 0 && {
+        request: askAboutTopics(body, topics),
+        // Always the cheapest first. What the team prefers is for its answers.
+        line: chooseProviders("", new Map(), providers, speeds).line,
+      };
+
+      const hold = holdFor(check ? [check, main] : [main], chaos, usdToInr);
       const settle = await limits.admit(request.id, team, hold);
-      const bill = openBill({ request: body, usdToInr, trace, settle });
+      const bill = openBill({ usdToInr, trace, settle });
       // However the request ends. First in line, because the trace is sent off at the same moment.
       reply.raw.prependOnceListener("close", bill.close);
 
-      const ask = <T>(finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>) =>
-        askInLine(line, body, finish, {
+      const ask = <T>(
+        call: Call,
+        finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>,
+        special: { purpose?: "topic check"; trace?: Notes } = {},
+      ) =>
+        askInLine(call.line, call.request, finish, {
           ...{ chaos, speeds, breakers, teamId: team.id, caller, timeLimits, trace },
-          ...{ measure: bill.measure, log: request.log },
+          ...{ measure: bill.measure, log: request.log, ...special },
         }).catch(async (error) => {
           await bill.close();
           throw error;
         });
+
+      if (check) {
+        trace.attempts = [];
+        const { answer: topic } = await ask(check, (chunks) => readTopic(chunks, topics), {
+          purpose: "topic check",
+          // Of the trace, it gets only the attempts. Who judges a request isn't who answers it.
+          trace: { attempts: trace.attempts },
+        });
+        if (topic !== undefined) {
+          await bill.close();
+          throw new ApiError(400, `Your team has blocked the topic "${topic}"`, {
+            code: "content_policy_violation",
+          });
+        }
+      }
+
       const heading = {
         id: `chatcmpl-${request.id}`,
         created: Math.floor(Date.now() / 1000),
@@ -83,7 +112,7 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
 
       // The model is the one that answered, not the one that was asked for.
       if (!body.stream) {
-        const { model, answer } = await ask(join);
+        const { model, answer } = await ask(main, join);
         const { choices, usage } = answer;
         if (usage) traceUsage(trace, usage);
         await bill.close();
@@ -91,7 +120,7 @@ export const chat: FastifyPluginCallback<ChatOptions> = (app, options, done) => 
       }
 
       // The answer has begun, but nothing is sent yet. So a failure could still have its own status.
-      const { model, answer } = await ask((chunks) => chunks);
+      const { model, answer } = await ask(main, (chunks) => chunks);
       const withUsage = body.stream_options?.include_usage === true;
       const events = toEvents({ ...heading, model }, answer, withUsage, bill, request, reply);
       return reply
@@ -129,14 +158,22 @@ const longestAnswer = 128_000;
  */
 const longAnswer = 16_000;
 
-/** What to set aside for a request, at the price of the provider that will probably answer. */
-function holdFor(request: ChatRequest, line: Choice[], chaos: Set<string>, usdToInr: number) {
-  const works = line.find(({ provider }) => !chaos.has(provider.name));
-  const { provider } = works ?? (line[0] as Choice);
-  return {
-    own: mostItCanUse(request, provider, usdToInr, longestAnswer),
-    shared: mostItCanUse(request, provider, usdToInr, longAnswer),
+type Call = { request: ChatRequest; line: Choice[] };
+
+/** What to set aside for all calls together, at the prices of who will probably answer them. */
+function holdFor(calls: Call[], chaos: Set<string>, usdToInr: number) {
+  const most = (longest: number) => {
+    const total = { microInr: 0, tokens: 0 };
+    for (const { request, line } of calls) {
+      const works = line.find(({ provider }) => !chaos.has(provider.name));
+      const { provider } = works ?? (line[0] as Choice);
+      const { microInr, tokens } = mostItCanUse(request, provider, usdToInr, longest);
+      total.microInr += microInr;
+      total.tokens += tokens;
+    }
+    return total;
   };
+  return { own: most(longestAnswer), shared: most(longAnswer) };
 }
 
 /** Fastify's own `request.signal` can't do this. It aborts as soon as the body has been read. */

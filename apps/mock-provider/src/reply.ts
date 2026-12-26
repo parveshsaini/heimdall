@@ -117,9 +117,21 @@ function createToolCalls(request: ChatRequest) {
     }));
 }
 
+/**
+ * We can't judge what a text is about, as a gateway asks a model to for blocked topics. These few
+ * words are enough to play that part in the contract tests.
+ */
+const signs: Record<string, RegExp> = {
+  politics: /\b(vote|Indian politics|parliament)\b/i,
+  "medical advice": /\bibuprofen\b/i,
+  cryptocurrency: /\bBitcoin\b/i,
+};
+
 /** Builds a value that fits a JSON schema, using `text` wherever a string is wanted. */
 function sample(schema: Record<string, unknown>, text: string): unknown {
-  if (Array.isArray(schema.enum)) return schema.enum[0];
+  if (Array.isArray(schema.enum)) {
+    return schema.enum.find((value) => signs[value]?.test(text)) ?? schema.enum[0];
+  }
   if (Array.isArray(schema.anyOf)) return sample(jsonSchema.parse(schema.anyOf[0]), text);
 
   switch (Array.isArray(schema.type) ? schema.type[0] : schema.type) {

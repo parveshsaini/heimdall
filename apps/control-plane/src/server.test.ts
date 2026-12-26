@@ -211,7 +211,7 @@ describe("a trace", () => {
     },
   );
 
-  test("shows in rupees what each attempt cost, and marks an estimate", async () => {
+  test("shows what each attempt was for and what it cost in rupees, and marks an estimate", async () => {
     const id = randomUUID();
     const team = await findTeam(database.db, key);
     const attempt = { provider: "openai", model: "gpt-6-luna", reason: "cheapest", durationMs: 7 };
@@ -219,7 +219,10 @@ describe("a trace", () => {
       {
         ...{ id, teamId: team?.id, startedAt: new Date(), status: 200, durationMs: 9 },
         attempts: [
-          { ...attempt, error: "openai broke off its answer", costMicroInr: 250, estimated: true },
+          {
+            ...{ ...attempt, purpose: "topic check", error: "openai broke off its answer" },
+            ...{ costMicroInr: 250, estimated: true },
+          },
           { ...attempt, reason: "retry", costMicroInr: 856 },
           { ...attempt, reason: "from before costs were recorded" },
         ],
@@ -230,8 +233,11 @@ describe("a trace", () => {
 
     expect(cost_inr).toBe(0.001106);
     expect(attempts).toMatchObject([
-      { error: "openai broke off its answer", cost_inr: 0.00025, cost_estimated: true },
-      { error: null, cost_inr: 0.000856, cost_estimated: false },
+      {
+        ...{ purpose: "topic check", error: "openai broke off its answer" },
+        ...{ cost_inr: 0.00025, cost_estimated: true },
+      },
+      { purpose: "answer", error: null, cost_inr: 0.000856, cost_estimated: false },
       { cost_inr: null, cost_estimated: false },
     ]);
   });

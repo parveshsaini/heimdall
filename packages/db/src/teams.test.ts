@@ -40,7 +40,10 @@ test.each([{ budgetMicroInr: -1 }, { budgetTokens: -1 }])(
 
 test("finds the limits that come with a key, and tells zero from no limit", async () => {
   const none = await createTeam(database.db, {});
-  const zero = { requestsPerMinute: 0, budgetMicroInr: 0, budgetTokens: 0, isTest: true };
+  const zero = {
+    ...{ requestsPerMinute: 0, budgetMicroInr: 0, budgetTokens: 0, isTest: true },
+    blockedTopics: ["politics", "राजनीति"],
+  };
   const [free, stopped] = [
     await findTeam(database.db, none),
     await findTeam(database.db, await createTeam(database.db, zero)),
@@ -52,6 +55,7 @@ test("finds the limits that come with a key, and tells zero from no limit", asyn
     requestsPerMinute: null,
     budgetMicroInr: null,
     budgetTokens: null,
+    blockedTopics: [],
     isTest: false,
     routes: new Map(),
   });

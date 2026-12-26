@@ -74,7 +74,7 @@ test("saves every field, and takes the event out of the queue", async () => {
     attempts: [
       {
         ...{ provider: "gemini", model: "x", reason: "fastest", error: "gemini hung up" },
-        ...{ durationMs: 3, costMicroInr: 5, estimated: true },
+        ...{ durationMs: 3, costMicroInr: 5, estimated: true, purpose: "topic check" },
       },
       { provider: "openai", model: "gpt-6-luna", reason: "fallback", durationMs: 9 },
     ],

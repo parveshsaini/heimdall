@@ -39,12 +39,15 @@ test("no personal data stays in the database, in Redis or in the log", { timeout
   const replies = [
     await chat({ model }),
     await chat({ model, stream: true }),
-    // The provider refuses, breaks off or fails.
-    await chat({ model, messages: [{ role: "user", content: `[mock 400] ${secrets}` }] }),
-    await chat({ model, messages: [{ role: "user", content: `[mock 500] ${secrets}` }] }),
+    // The provider first checks the topic, and then refuses, fails or breaks off.
+    await chat({
+      model,
+      messages: [{ role: "user", content: `[mock ok,400 refused] ${secrets}` }],
+    }),
+    await chat({ model, messages: [{ role: "user", content: `[mock ok,500 failed] ${secrets}` }] }),
     await chat({
       ...{ model, stream: true },
-      messages: [{ role: "user", content: `[mock drop-midway] ${secrets}` }],
+      messages: [{ role: "user", content: `[mock ok,drop-midway broken] ${secrets}` }],
     }),
   ];
   // Mistakes of the caller, whose replies may quote them.

@@ -26,9 +26,12 @@ type Options = {
   /** Aborts when the caller leaves. */
   caller: AbortSignal;
   timeLimits: TimeLimits;
+  /** What the calls are for, if not for the answer. */
+  purpose?: Attempt["purpose"];
+  /** Its attempts are added to those it already has. */
   trace: Notes;
   /** Starts the meter for an attempt, because a failed one can cost money too. */
-  measure: (attempt: Attempt, provider: RankedProvider) => Meter;
+  measure: (attempt: Attempt, provider: RankedProvider, request: ChatRequest) => Meter;
   log: FastifyBaseLogger;
 };
 
@@ -41,14 +44,17 @@ export async function askInLine<T>(
   line: Choice[],
   request: ChatRequest,
   finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>,
-  { chaos, speeds, breakers, teamId, caller, timeLimits, trace, measure, log }: Options,
+  options: Options,
 ) {
+  const { chaos, speeds, breakers, teamId, caller, timeLimits } = options;
+  const { purpose, trace, measure, log } = options;
+
   const deadline = performance.now() + timeLimits.total;
   const waiting = [...line];
   /** Their breakers are open. They are asked when nobody else is left. */
   const skipped: Choice[] = [];
-  const attempts: Attempt[] = [];
-  trace.attempts = attempts;
+  trace.attempts ??= [];
+  const { attempts } = trace;
 
   /** `halfOpen` means that a good answer closes the provider's breaker. */
   async function nextInLine(): Promise<(Choice & { halfOpen: boolean }) | undefined> {
@@ -62,7 +68,7 @@ export async function askInLine<T>(
     for (const { provider, reason } of waiting.splice(0, place)) {
       const { name, model } = provider;
       const error = "its circuit breaker is open";
-      attempts.push({ provider: name, model, reason, error, durationMs: 0 });
+      attempts.push({ provider: name, model, reason, purpose, error, durationMs: 0 });
       skipped.push({ provider, reason: lastResort });
     }
     const next = waiting.shift();
@@ -85,7 +91,7 @@ export async function askInLine<T>(
 
     const { reason, provider, halfOpen } = next;
     const { name, model } = provider;
-    const attempt: Attempt = { provider: name, model, reason, durationMs: 0 };
+    const attempt: Attempt = { provider: name, model, reason, purpose, durationMs: 0 };
     attempts.push(attempt);
     Object.assign(trace, { provider: name, model });
     try {
@@ -98,7 +104,7 @@ export async function askInLine<T>(
         toBegin: waiting.length > 0 ? Math.min(timeLimits.attempt, timeLeft) : timeLeft,
         toContinue: timeLimits.total,
       };
-      const answered = stream(provider, request, limits, measure(attempt, provider));
+      const answered = stream(provider, request, limits, measure(attempt, provider, request));
       const { chunks, empty } = await begin(
         watch(answered, (ok) => breakers.report(teamId, name, { ok, halfOpen })),
       );
