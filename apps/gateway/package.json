@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "record": "node --env-file=../../.env recordings/record.ts",
+    "score-topics": "node --env-file=../../.env topics/score.ts",
     "start": "node --env-file-if-exists=../../.env src/main.ts"
   },
   "dependencies": {
