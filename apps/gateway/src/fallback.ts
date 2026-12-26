@@ -3,8 +3,10 @@ import type { Attempt } from "@tomato/shared/trace-queue";
 import type { FastifyBaseLogger } from "fastify";
 import type { Breakers } from "./breaker.ts";
 import type { ChatRequest } from "./chat-request.ts";
+import type { Meter } from "./cost.ts";
 import { ApiError, ProviderError } from "./errors.ts";
 import { type Chunk, saysSomething, stream } from "./provider.ts";
+import type { RankedProvider } from "./providers.ts";
 import type { Choice, Speeds } from "./routing.ts";
 import { type Notes, reasonFor } from "./trace.ts";
 
@@ -25,6 +27,8 @@ type Options = {
   caller: AbortSignal;
   timeLimits: TimeLimits;
   trace: Notes;
+  /** Starts the meter for an attempt, because a failed one can cost money too. */
+  measure: (attempt: Attempt, provider: RankedProvider) => Meter;
   log: FastifyBaseLogger;
 };
 
@@ -37,7 +41,7 @@ export async function askInLine<T>(
   line: Choice[],
   request: ChatRequest,
   finish: (chunks: AsyncIterable<Chunk>) => T | Promise<T>,
-  { chaos, speeds, breakers, teamId, caller, timeLimits, trace, log }: Options,
+  { chaos, speeds, breakers, teamId, caller, timeLimits, trace, measure, log }: Options,
 ) {
   const deadline = performance.now() + timeLimits.total;
   const waiting = [...line];
@@ -89,11 +93,12 @@ export async function askInLine<T>(
         breakers.report(teamId, name, { ok: false, chaos: true });
         throw new ProviderError(`${name} fails because of the chaos header`);
       }
-      const answered = stream(provider, request, {
+      const limits = {
         caller,
         toBegin: waiting.length > 0 ? Math.min(timeLimits.attempt, timeLeft) : timeLeft,
         toContinue: timeLimits.total,
-      });
+      };
+      const answered = stream(provider, request, limits, measure(attempt, provider));
       const { chunks, empty } = await begin(
         watch(answered, (ok) => breakers.report(teamId, name, { ok, halfOpen })),
       );

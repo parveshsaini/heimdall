@@ -4,6 +4,8 @@ import {
   bigint,
   boolean,
   check,
+  doublePrecision,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -21,12 +23,17 @@ export const teams = pgTable(
     id: uuid().primaryKey().defaultRandom(),
     /** Millionths of a rupee, so that money is always a whole number. */
     budgetMicroInr: bigint("budget_micro_inr", { mode: "number" }),
+    /** Like the one in money, for a month. */
+    budgetTokens: bigint("budget_tokens", { mode: "number" }),
     blockedTopics: text("blocked_topics").array().notNull().default([]),
     /** Made through the public test endpoint, by someone we don't know. */
     isTest: boolean("is_test").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [check("teams_budget_not_negative", sql`${table.budgetMicroInr} >= 0`)],
+  (table) => [
+    check("teams_budget_not_negative", sql`${table.budgetMicroInr} >= 0`),
+    check("teams_budget_tokens_not_negative", sql`${table.budgetTokens} >= 0`),
+  ],
 );
 
 export const apiKeys = pgTable(
@@ -88,4 +95,36 @@ export const traces = pgTable("traces", {
   firstTokenMs: integer("first_token_ms"),
   promptTokens: integer("prompt_tokens"),
   completionTokens: integer("completion_tokens"),
+  /** Of all attempts together. For looking at. What counts is in the ledger. */
+  costMicroInr: bigint("cost_micro_inr", { mode: "number" }),
 });
+
+/**
+ * One row for every call to a provider that cost money. Rows are added and never changed, so this is
+ * the truth about spend, and the totals in Redis can be added up again from it.
+ */
+export const usageLedger = pgTable(
+  "usage_ledger",
+  {
+    requestId: uuid("request_id").notNull(),
+    attempt: integer().notNull(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    provider: text().notNull(),
+    model: text().notNull(),
+    inputTokens: integer("input_tokens").notNull(),
+    cachedTokens: integer("cached_tokens").notNull(),
+    cacheWriteTokens: integer("cache_write_tokens").notNull(),
+    outputTokens: integer("output_tokens").notNull(),
+    estimated: boolean().notNull(),
+    usdToInr: doublePrecision("usd_to_inr").notNull(),
+    costMicroInr: bigint("cost_micro_inr", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    // So that nothing is billed twice.
+    primaryKey({ columns: [table.requestId, table.attempt] }),
+    index("usage_ledger_team_started_at").on(table.teamId, table.startedAt),
+  ],
+);

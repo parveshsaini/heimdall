@@ -12,6 +12,10 @@ export const attempt = z.object({
   error: z.string().optional(),
   /** Until it failed, or began to answer. */
   durationMs: z.int(),
+  /** Zero if it cost nothing. */
+  costMicroInr: z.int().optional(),
+  /** Set if the provider never told us the final token counts. */
+  estimated: z.boolean().optional(),
 });
 
 export type Attempt = z.output<typeof attempt>;
@@ -40,6 +44,8 @@ export const trace = z.object({
   firstTokenMs: z.int().optional(),
   promptTokens: z.int().optional(),
   completionTokens: z.int().optional(),
+  /** Of all attempts together. Missing if a limit or a mistake kept the request from any provider. */
+  costMicroInr: z.int().optional(),
 });
 
 export type Trace = z.output<typeof trace>;

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { type AddressInfo, connect, createServer, type Socket } from "node:net";
+import { type AddressInfo, createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createClient } from "@redis/client";
-import { testRedisUrl } from "@tomato/shared/testing";
+import { createRedisProxy, testRedisUrl } from "@tomato/shared/testing";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import { type Breakers, openBreakers } from "./breaker.ts";
 
@@ -233,8 +233,8 @@ describe("without Redis", () => {
 
   test("a Redis that accepts connections but never answers costs a moment, not the request", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const { port, freeze, close } = await freezableRedis();
-    const breakers = gateway(undefined, `redis://127.0.0.1:${port}`);
+    const { url, freeze, stop } = await createRedisProxy();
+    const breakers = gateway(undefined, url);
     await breakers.ready;
     expect(await breakers.choose("team", a)).toEqual({ place: 0, halfOpen: false });
     freeze();
@@ -244,29 +244,6 @@ describe("without Redis", () => {
     expect(await breakers.choose("team", a)).toEqual({ place: 0, halfOpen: false });
     expect(performance.now() - startedAt).toBeGreaterThan(150);
     expect(performance.now() - startedAt).toBeLessThan(2000);
-    close();
+    stop();
   });
 });
-
-/** Stands before the real Redis, and can stop passing anything on. */
-async function freezableRedis() {
-  const { hostname, port } = new URL(testRedisUrl);
-  const sockets: Socket[] = [];
-  const server = createServer((socket) => {
-    const onward = connect(Number(port), hostname);
-    sockets.push(socket, onward);
-    for (const one of [socket, onward]) one.on("error", () => {});
-    socket.pipe(onward).pipe(socket);
-  }).listen(0, "127.0.0.1");
-  await new Promise((ready) => server.once("listening", ready));
-  return {
-    port: (server.address() as AddressInfo).port,
-    freeze() {
-      for (const socket of sockets) socket.unpipe().pause();
-    },
-    close() {
-      server.close();
-      for (const socket of sockets) socket.destroy();
-    },
-  };
-}

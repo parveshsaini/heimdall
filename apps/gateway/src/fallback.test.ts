@@ -3,6 +3,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import type { Breakers } from "./breaker.ts";
 import { chatRequest } from "./chat-request.ts";
+import { type Meter, newMeter } from "./cost.ts";
 import { ApiError, ProviderError } from "./errors.ts";
 import { askInLine } from "./fallback.ts";
 import { type Chunk, join } from "./provider.ts";
@@ -121,6 +122,7 @@ async function ask({ line }: ReturnType<typeof setUp>, settings: Settings) {
   const { stream, chaos = [], attempt = 1000, total = 5000 } = settings;
   const trace: Notes = {};
   const warnings: unknown[] = [];
+  const meters: Meter[] = [];
   const options = {
     chaos: new Set(chaos),
     speeds: settings.speeds ?? createSpeeds(),
@@ -129,6 +131,11 @@ async function ask({ line }: ReturnType<typeof setUp>, settings: Settings) {
     caller: settings.caller ?? new AbortController().signal,
     timeLimits: { attempt, total },
     trace,
+    measure() {
+      const meter = newMeter();
+      meters.push(meter);
+      return meter;
+    },
     log: { warn: (error: unknown) => warnings.push(error) } as unknown as FastifyBaseLogger,
   };
   const request = chatRequest.parse({ model: "x", messages: [{ role: "user", content: "hi" }] });
@@ -154,7 +161,9 @@ async function ask({ line }: ReturnType<typeof setUp>, settings: Settings) {
   } catch (cause) {
     error = cause;
   }
-  return { text, model, error, trace, warnings, took: performance.now() - startedAt };
+  /** Which attempts we have to pay for. */
+  const paid = meters.map(({ accepted }) => accepted);
+  return { text, model, error, trace, warnings, paid, took: performance.now() - startedAt };
 }
 
 const outcomes = ({ attempts = [] }: Notes) =>
@@ -265,10 +274,11 @@ describe.concurrent.each(bothWays)("$way", ({ stream }) => {
 
   test("an empty answer gets a second opinion", async () => {
     const setup = setUp({ a: [saysNothing], b: [says("from b")] });
-    const { text, model, trace } = await ask(setup, { stream });
+    const { text, model, trace, paid } = await ask(setup, { stream });
 
     expect({ text, model }).toEqual({ text: "from b", model: "b-1" });
     expect(outcomes(trace)).toEqual(["a cheapest: a gave an empty answer", "b fallback: ok"]);
+    expect(paid).toEqual([true, true]);
   });
 
   test("two empty answers are believed, because some prompts really want nothing", async () => {
@@ -307,9 +317,10 @@ describe.concurrent.each(bothWays)("$way", ({ stream }) => {
   // Each provider refuses other things. A 400 costs nothing, so it is worth asking them all.
   test("a 400 is believed only once everyone says so", async () => {
     const setup = setUp({ a: [400], b: [400], c: [says("from c")] });
-    const { text, trace } = await ask(setup, { stream });
+    const { text, trace, paid } = await ask(setup, { stream });
 
     expect(text).toBe("from c");
+    expect(paid).toEqual([false, false, true]);
     expect(outcomes(trace)).toEqual([
       "a cheapest: refused the request",
       "b fallback: refused the request",

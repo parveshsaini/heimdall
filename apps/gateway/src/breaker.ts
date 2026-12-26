@@ -1,4 +1,4 @@
-import { createClient } from "@redis/client";
+import { connectToRedis } from "./redis.ts";
 
 // A provider's breaker opens when it keeps failing. Then nobody is sent there, and an outage costs
 // no request any time. After a while it is half-open: one request goes there as a test, and the
@@ -65,18 +65,7 @@ export type Breakers = ReturnType<typeof openBreakers>;
 
 /** Without Redis, every breaker counts as closed. */
 export function openBreakers({ url, name = "breaker", coolDown = 15_000, window = 30 }: Options) {
-  const redis = createClient({
-    url,
-    // No request waits for a Redis that is away, and hardly for one that is stuck.
-    disableOfflineQueue: true,
-    commandOptions: { timeout: 250, rejectInFlight: true },
-  });
-  redis.on("error", (error) => console.error("The breakers can't reach Redis:", error.message));
-  const ready = redis.connect().then(
-    () => {},
-    () => {},
-  );
-
+  const { redis, ready } = connectToRedis(url, "The breakers");
   const breaker = (scope: string, provider: string) => `${name}:${scope}:${provider}`;
 
   return {

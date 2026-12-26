@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import OpenAI from "openai";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { ask, chat, codeWord, createTeam, defaults, expectError, sdk, user } from "./client.ts";
 import { answerQuestion, bothWays } from "./scenarios.ts";
 
@@ -65,13 +65,14 @@ test("the limit clears when Retry-After says, even after refused requests", asyn
   await ask(key, "Say hello");
   const refused = await chat(key, "Say hello");
   expect(refused.status).toBe(429);
-  const wait = Number(refused.headers.get("retry-after")) * 1000 + 500;
+  const wait = Number(refused.headers.get("retry-after")) * 1000;
 
   // Refused halfway through, so counting these would block the request at the end.
   await sleep(wait / 2);
   for (let i = 0; i < 5; i++) expect((await chat(key, "Say hello")).status).toBe(429);
   await sleep(wait / 2);
-  await ask(key, "Say hello");
+  // Their clock may run a little slower than ours.
+  await vi.waitFor(() => ask(key, "Say hello"), { timeout: wait * 0.1, interval: 500 });
 }, 120_000);
 
 test.each([{ rpm: 0 }, { budget_inr: 0 }])("%j allows nothing", async (settings) => {

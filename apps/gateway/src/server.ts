@@ -31,6 +31,10 @@ export function createGateway({ logger = false, ...options }: ChatOptions & { lo
     // For a body that is too long, Fastify hangs up. The caller, still sending, would never see why.
     reply.removeHeader("connection");
     if (shown.status >= 500) request.log.error(error);
+    // Every 429 is our own. The official libraries would wait and try again, and nobody would ever
+    // hear of the limit.
+    if (shown.status === 429) reply.header("x-should-retry", "false");
+    if (shown.retryAfter) reply.header("retry-after", shown.retryAfter);
     // Only chat requests have one.
     if (request.trace) request.trace.error = reasonFor(error);
     return reply.status(shown.status).send(shown.body);

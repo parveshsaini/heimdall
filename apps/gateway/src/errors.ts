@@ -3,21 +3,30 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
   readonly param: string | null;
+  /** Seconds after which the same request would work. */
+  readonly retryAfter: number | undefined;
 
   constructor(
     status: number,
     message: string,
-    details: { code?: string | null; param?: string | null; cause?: unknown } = {},
+    details: {
+      code?: string | null;
+      param?: string | null;
+      cause?: unknown;
+      retryAfter?: number;
+    } = {},
   ) {
     super(message, { cause: details.cause });
     this.status = status;
     this.code = details.code ?? null;
     this.param = details.param ?? null;
+    this.retryAfter = details.retryAfter;
   }
 
   get body() {
-    const type = this.status < 500 ? "invalid_request_error" : "server_error";
-    return { error: { message: this.message, type, param: this.param, code: this.code } };
+    const { status, message, param, code } = this;
+    const mistake = status === 429 ? "rate_limit_error" : "invalid_request_error";
+    return { error: { message, type: status < 500 ? mistake : "server_error", param, code } };
   }
 }
 

@@ -49,6 +49,7 @@ External tests depend on these exact shapes. Don't change them.
 - **Hot path:** a request never waits for a Postgres write. Traces and spend go through a Redis queue.
 - **Zero is a value:** `budget_inr: 0` and `rpm: 0` mean nothing is allowed. Only `null` or missing means no limit.
 - **Money** is stored in whole micro-rupees, never decimals.
+- **Every call to a provider is paid for,** also one that breaks off. Set money aside before the first call, and settle the bill before the reply ends.
 - **Personal data** is redacted before it reaches a provider, a log or a table. If redaction fails, the request stops.
 - **Streams:** once the first content is sent, never switch provider. End with an error event instead.
 - **Our own 429s** carry `x-should-retry: false`. Otherwise the OpenAI SDK retries them and hides the limit.

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { chatRequest } from "./chat-request.ts";
+import { newMeter } from "./cost.ts";
 import { ApiError, ProviderError } from "./errors.ts";
 import { type Chunk, join, type Provider, stream } from "./provider.ts";
 
@@ -27,12 +28,12 @@ const request = (fields: object = {}) =>
   chatRequest.parse({ model: "auto", messages: [{ role: "user", content: "hello" }], ...fields });
 
 async function wholeAnswer(provider: Provider, fields?: object) {
-  const { choices, usage } = await join(stream(provider, request(fields), limits));
+  const { choices, usage } = await join(stream(provider, request(fields), limits, newMeter()));
   return { ...choices[0], usage };
 }
 
 const allPieces = (provider: Provider, fields?: object): Promise<Chunk[]> =>
-  Array.fromAsync(stream(provider, request(fields), limits));
+  Array.fromAsync(stream(provider, request(fields), limits, newMeter()));
 
 /** Puts streamed tool calls together by their number, as every client does. */
 function joinCalls(pieces: Chunk[]) {
@@ -132,6 +133,29 @@ describe.each([
     expect(streamed.map((call) => call.name)).toEqual(["get_weather"]);
   });
 
+  test.each(["answer", "two-tools"])("the meter runs while it arrives: %s", async (reply) => {
+    const recorded = await recording(`${name}/${reply}`);
+    const events = recorded.split(/(?<=\n\n)/);
+    /** Breaks off after so many events. */
+    const measure = async (count: number, status = 200) => {
+      const meter = newMeter();
+      replyWith(events.slice(0, count).join(""), status);
+      await Array.fromAsync(stream(provider, request(), limits, meter)).catch(() => {});
+      return meter;
+    };
+    const received: number[] = [];
+    for (const count of events.keys()) received.push((await measure(count)).received);
+
+    expect(received).toEqual(received.toSorted((a, b) => a - b));
+    expect(new Set(received).size).toBeGreaterThan(2);
+    expect(await measure(events.length / 2)).toMatchObject({ accepted: true, complete: false });
+    expect(await measure(events.length)).toMatchObject({
+      ...{ accepted: true, complete: true, counts: countsIn(recorded) },
+      received: received.at(-1),
+    });
+    expect(await measure(events.length, 500)).toEqual(newMeter());
+  });
+
   test("its opinion that the request is wrong reaches the caller", async () => {
     replyWith(await recording(`${name}/wrong-request`), 400);
     const error = await wholeAnswer(provider).catch((error) => error);
@@ -185,7 +209,7 @@ describe("a tool call in the conversation", () => {
 
   async function sentTo(name: string) {
     replyWith(await recording("openai/answer"));
-    await join(stream({ ...openai, name }, request({ messages }), limits));
+    await join(stream({ ...openai, name }, request({ messages }), limits, newMeter()));
     return JSON.parse(String(vi.mocked(fetch).mock.lastCall?.[1]?.body)).messages;
   }
 

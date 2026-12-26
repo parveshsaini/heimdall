@@ -132,6 +132,8 @@ test.each(bothWays)("the trace shows every attempt and its reason, $way", async 
     reason: "cheapest",
     error: expect.stringMatching(/chaos/),
     duration_ms: expect.any(Number),
+    cost_inr: 0,
+    cost_estimated: false,
   });
   expect(trace.attempts.at(-1)).toMatchObject({
     provider: trace.provider,

@@ -49,8 +49,15 @@ services:
     command: [node, apps/gateway/src/main.ts]
     environment:
       <<: [*database, *redis]
-      MOCK_PROVIDER_URL: http://mock-provider:4010/v1
+      # A name without a value is passed on from /etc/tomato.env, if it is there. While the address
+      # of the fake LLM is, the gateway uses that. Otherwise it needs all three keys.
+      MOCK_PROVIDER_URL:
       MOCK_API_KEY: &mock-key internal
+      OPENAI_API_KEY:
+      GEMINI_API_KEY:
+      ANTHROPIC_API_KEY:
+      EVAL_DAILY_CAP_USD:
+      USD_TO_INR:
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -113,7 +120,8 @@ services:
       start_interval: 1s
     mem_limit: 1g
 
-  # Holds the queue and the circuit breakers. No password, because only our own services can reach it.
+  # Holds the queues, the limits and the circuit breakers. No password, because only our own services
+  # can reach it.
   redis:
     image: redis:8.12.2-alpine
     restart: unless-stopped
